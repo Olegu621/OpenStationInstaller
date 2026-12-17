@@ -863,7 +863,7 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `boot/os-boot` без изменений (`b6af9b0f…`, `557d7337…`); `dash -n` — exit 0;
   `SetupResultText` — 7 checks; `checks/phase2_apps.sh` — 34 сценария PASS +
   `Phase2Result: 20 checks passed` (`work/gate49-phase2.log`); сборка
-  `BUILD SUCCESSFUL in 30s` (`work/gate49b-build.log`); APK 99 289 499 Б, SHA-256
+  `BUILD SUCCESSFUL in 30s` (`work/gate48b-build.log`); APK 99 289 499 Б, SHA-256
   `ad6ec7dffe55b10532a88b27a1a5442f6d4f0c2ae9f45389d6bb8de6b5dd72fe`
   (`Desktop\OpenStationInstaller-1.0.0-gate49.apk`); assets в APK совпали с исходниками;
   самотест на `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`

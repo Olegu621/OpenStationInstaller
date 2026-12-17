@@ -709,7 +709,7 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
 - **Verification**: `dash -n` all scripts rc 0; `SetupResultText` 7 checks;
   `checks/phase2_apps.sh` 34 scenarios PASS + `Phase2Result: 20 checks passed`
   (`work/gate49-phase2.log`); Gradle `BUILD SUCCESSFUL in 30s`
-  (`work/gate49b-build.log`); APK 99 289 499 B, SHA-256
+  (`work/gate48b-build.log`); APK 99 289 499 B, SHA-256
   `ad6ec7dffe55b10532a88b27a1a5442f6d4f0c2ae9f45389d6bb8de6b5dd72fe`
   (`Desktop\OpenStationInstaller-1.0.0-gate49.apk`); asset hashes in APK match source:
   `boot/os-boot` 697 824 B `557d7337…`, `phase1.sh` 48 860 B `3fe6f7f2…`,

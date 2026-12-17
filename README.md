@@ -10,10 +10,10 @@ Quasar с настоящим сертификатом, BLE-провижинин�
 OpenStation 2.0.3, кит-набора Station Max, AliceBridge 1.0.21 и разбора
 официальных приложений): [SOURCES.md](SOURCES.md).
 
-**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate53.apk`
-(99 195 079 Б, SHA-256 `49a44de83d16d4816ac560d49b7dd9060cc89798f5976e1116a0f75a58e3dcc5`).
-Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–53 на железе ещё не
-запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–18.
+**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate54.apk`
+(99 495 852 Б, SHA-256 `248faa7b8521820eb4a0a59c1c60b7a5aadf8b14d423a57f1907d01088732483`).
+Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–54 на железе ещё не
+запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–19.
 
 ## Что уже реализовано
 
@@ -933,6 +933,18 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `49a44de83d16d4816ac560d49b7dd9060cc89798f5976e1116a0f75a58e3dcc5`
   (`Desktop\OpenStationInstaller-1.0.0-gate53.apk`); самотест `emulator-5556`:
   **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate53-selftest.log`).
+- Gate 54 (2026-12-17, читаемость логов холодной загрузки для диагностики):
+  init запускает сервисы с `umask(077)`, поэтому `os-boot.log`/`boot.log` создавались
+  `root:root 0600` и были нечитаемы для ADB-диагностики (uid 2000), даже когда
+  цепочка работала. `os-boot` после открытия логов делает `fchmod(..., 0644)`, а
+  дочерний boot-скрипт получает `umask(022)` (redirect `boot.log` из `rc_block.sh`
+  тоже становится 0644). Пересобран `os-boot` 698 848 Б SHA-256
+  `47b440ad55c0b47768e238259584268950e8c3d501e6f568774e47ef097b4b20`,
+  `HASH_OS_BOOT` обновлён. Проверки: NDK clang `-Wall -Wextra -Werror` exit 0; сборка
+  `BUILD SUCCESSFUL in 27s` (`work/gate54-build.log`); APK 99 495 852 Б SHA-256
+  `248faa7b8521820eb4a0a59c1c60b7a5aadf8b14d423a57f1907d01088732483`
+  (`Desktop\OpenStationInstaller-1.0.0-gate54.apk`); самотест `emulator-5556`:
+  **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate54-selftest.log`).
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -955,9 +967,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `:8080`; gates 49–52 добавляют проверку SHA-256 всех переданных файлов на станции,
   `AB_PANEL=1` в финальном снимке, process group и teardown boot-скрипта, сборку
   wifiList из чанков и DNS/отмена/Shizuku-хардненинг. Последний железный лог 10:23 — от
-  APK gate 46; gate 47–53 на железе ещё не запускались, поэтому `AB_DAEMON`,
+  APK gate 46; gate 47–54 на железе ещё не запускались, поэтому `AB_DAEMON`,
   `AB_PANEL`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 53 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 54 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

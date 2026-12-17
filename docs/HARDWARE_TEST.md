@@ -829,3 +829,24 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   (`Desktop\OpenStationInstaller-1.0.0-gate53.apk`); emulator-5556 selftest **99 PASS /
   0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate53-selftest.log`).
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.
+
+## 19. Gate 54: cold-boot logs readable by ADB diagnostics
+
+- **Why**: Android init starts services with `umask(077)`. `os-boot` created
+  `/data/local/tmp/os-boot.log` and `$DATA/os-boot.log` with mode `0600` (`root:root`),
+  and `rc_block.sh`'s redirection created `$DATA/boot.log` with the same umask. ADB
+  diagnostics run as uid 2000 (shell), so the logs would have been hidden even on a
+  successful cold-boot chain.
+- **Changes**: `open_log_file()` in `tools/os_boot.c` now calls `fchmod` to `0644` right
+  after opening (both logs), and the boot-script child calls `umask(022)` before exec so
+  `rc_block.sh` creates `boot.log` as `0644`. Rebuilt asset `os-boot` 698 848 B SHA-256
+  `47b440ad55c0b47768e238259584268950e8c3d501e6f568774e47ef097b4b20`; `HASH_OS_BOOT`
+  updated.
+- **Verification**: NDK clang `-Wall -Wextra -Werror` exit 0; Gradle `BUILD SUCCESSFUL
+  in 27s` (`work/gate54-build.log`); APK 99 495 852 B SHA-256
+  `248faa7b8521820eb4a0a59c1c60b7a5aadf8b14d423a57f1907d01088732483`
+  (`Desktop\OpenStationInstaller-1.0.0-gate54.apk`); assets match source; emulator-5556
+  selftest **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate54-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`; in the
+  diagnostics `ls -lZ` lines the logs appear as `-rw-r--r--` and `tail` prints the
+  early/flags lines instead of an empty section.

@@ -1,6 +1,6 @@
 # Station Max pipeline — recon ledger
 
-Status: current through gate 53 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
+Status: current through gate 54 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
 
 ## Target outcome
 

@@ -70,7 +70,7 @@ final class InstallerEngine {
     static final String HASH_DAEMON =
             "237432b516834f8313aabe54e8a0d83dd57ce568308089fd5181d1548c27dff0";
     static final String HASH_OS_BOOT =
-            "cc3a124d5f0e5482c680d931f423f058eab913e890274a2f1c9b8a35a19b4331";
+            "47b440ad55c0b47768e238259584268950e8c3d501e6f568774e47ef097b4b20";
     static final String PERMISSIVE_FLIP_ADDR_0921 = "0x291352c";
 
     /**

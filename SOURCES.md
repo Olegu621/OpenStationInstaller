@@ -117,8 +117,9 @@ Vosk-модель — сторонние компоненты (ONNX Runtime, she
   `Permissive` запускает `/data/local/openstation/os_boot.sh`. Исходник и бинарник —
   свои; механика повторяет цепочку кита, но подтверждения на железе после gate 46
   (прогон 10:23 показал `ENF=Enforcing`, без раннего лога и без
-  `/data/local/tmp/os_probe.log`) нет — нужен прогон APK gate 52 (SHA-256 бинарника
-  `cc3a124d…` зашит в `InstallerEngine.HASH_OS_BOOT` и проверяется фазой 1).
+  `/data/local/tmp/os_probe.log`) нет — нужен прогон APK gate 54 (SHA-256 бинарника
+  `47b440ad…` зашит в `InstallerEngine.HASH_OS_BOOT` и проверяется фазой 1); оба
+  лога `os-boot` открываются с `fchmod 0644`, boot-скрипт получает `umask 022`.
 - **`review-0921/`:** отдельный разбор от 15.12.2026: сравнение участков
   `phase1.sh`/`phase2.sh`/`rc_block.sh` с `scripts/deploy.ps1` OpenStation
   2.0.3 (тег `v2.0.3`, ревизия `fad732b8…`), проверка поведения `cp` на

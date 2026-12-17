@@ -89,6 +89,14 @@ static int open_log_file(const char *path, int flags) {
     if (fd < 0) {
         return -1;
     }
+    /* init starts services with umask(077), so the mode passed to open() would
+     * yield 0600. ADB diagnostics run as uid 2000 and must read the log. */
+    if (fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) != 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
     if (fd <= STDERR_FILENO) {
         int high;
         do {
@@ -490,6 +498,9 @@ int main(int argc, char **argv) {
         setpgid(0, 0);
         reset_child_signals();
         restore_stop_signals(&old_mask);
+        /* rc_block.sh creates boot.log by redirection; keep it readable for
+         * phase-2 diagnostics instead of inheriting init's umask(077). */
+        umask(022);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);

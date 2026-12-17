@@ -357,6 +357,9 @@ public final class DeviceSelfTestActivity extends Activity {
                         && bootText.contains("SIGKILL")
                         && bootText.contains("skipped reason=not_permissive"),
                 "os-boot lacks a bounded permissive timeout or fail-closed gate");
+        check("boot/os-boot: режим --check для проверки запуска в фазе 1",
+                bootText.contains("--check") && bootText.contains("os-boot-check ok"),
+                "os-boot lacks the --check exec probe");
 
         byte[] perm = readAssetAll("exploit/permissive");
         String permHash = sha256Hex(perm);
@@ -372,6 +375,7 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p1.contains("odm_remount_rw")
                         && p1.contains("odm_remount_ro")
                         && p1.contains("/odm/etc/init/openstation.rc")
+                        && p1.contains("/odm/etc/init/openstation_adb.rc")
                         && p1.contains("/odm/bin/os-boot")
                         && p1.contains("/odm/bin/permissive")
                         && p1.contains("u:object_r:adbd_exec:s0")
@@ -502,16 +506,22 @@ public final class DeviceSelfTestActivity extends Activity {
                 "phase2.sh waits too little for openstationd after cold boot");
 
         String diag = InstallerEngine.phase2DiagnosticsCommand();
-        check("диагностика фазы 2: состояние цепочки и ранний лог os-boot",
+        check("диагностика фазы 2: цепочка, rc-файлы, ранний лог и init-логи",
                 diag.contains("getenforce")
+                        && diag.contains("init.svc.openstation_boot")
                         && diag.contains("/data/local/tmp/os-boot.log")
+                        && diag.contains("openstation_adb.rc")
+                        && diag.contains("openstation_probe.rc")
+                        && diag.contains("/data/local/tmp/os_probe.log")
                         && diag.contains("ls -lZ /odm/bin/os-boot")
                         && diag.contains("logcat -d -t 400")
+                        && diag.contains("init logcat")
+                        && diag.contains("dmesg 2>/dev/null")
                         && diag.contains("--- end ---"),
-                "phase2 diagnostics must read the early os-boot log and chain state");
+                "phase2 diagnostics must read rc files, init logs and probe");
 
         check("phase1.sh: чистит старые логи холодной загрузки перед reboot",
-                p1.contains("rm -f /data/local/tmp/os-boot.log \"$DATA/os-boot.log\" \"$DATA/boot.log\""),
+                p1.contains("rm -f /data/local/tmp/os-boot.log /data/local/tmp/os_probe.log \"$DATA/os-boot.log\" \"$DATA/boot.log\""),
                 "phase1.sh leaves stale os-boot logs for the next boot");
 
         // The ADB key must travel as a file: inlining the ~500-byte key into a
@@ -540,9 +550,9 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p1.contains("set_prop_soft persist.adb.tcp.port 5555")
                         && p1.contains("set_prop_soft persist.sys.usb.config adb")
                         && p1.contains("/data/property/$_sp_name")
-                        // The only bare setprops left are the two lines inside the
-                        // openstation.rc heredoc (init context, not this shell).
-                        && countLines(p1, "setprop persist.adb.tcp.port 5555") == 1
+                        // The only bare setprop left is service.adb.tcp.port in
+                        // the openstation_adb.rc heredoc (init context, not this shell).
+                        && countLines(p1, "setprop persist.adb.tcp.port 5555") == 0
                         && countLines(p1, "setprop service.adb.tcp.port 5555") == 1
                         && countLines(p1, "setprop persist.sys.usb.config adb") == 0,
                 "phase1 sets adb properties with a bare setprop");
@@ -559,20 +569,44 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p1.contains("openstation.rc.new"),
                 "phase1 still selects the /vendor rc_local boot path");
 
-        // The kit's own hardware-proven /odm rc uses `restart adbd`: by
-        // sys.boot_completed=1 adbd is usually already running (persist.sys.usb.config=adb
-        // starts it USB-only), and `start adbd` is a no-op on a running service, so the
-        // service.adb.tcp.port set on the line above would never reach the daemon.
-        check("openstation.rc: перезапускает adbd после загрузки",
-                p1.contains("\n    restart adbd\n")
-                        && p1.indexOf("setprop service.adb.tcp.port 5555")
-                        >= 0
-                        && p1.indexOf("setprop service.adb.tcp.port 5555")
-                        < p1.indexOf("\n    restart adbd\n"),
-                "openstation.rc does not restart adbd after setting the TCP port");
-        check("openstation.rc: start os-boot после restart adbd",
-                p1.contains("\n    restart adbd\n    start os-boot\n"),
-                "openstation.rc lost start os-boot after restart adbd");
+        // Gate 47: mirror the kit's proven split (rootd.rc has only start rootd;
+        // adbd_tcp.rc restarts adbd separately) after run 10:23 showed no init
+        // service start and no early log with the combined action and hyphen name.
+        String rcHeredoc = "cat <<'OSRC' > \"$DATA/openstation.rc.new\"\n"
+                + "service openstation_boot /odm/bin/os-boot\n"
+                + "    class main\n"
+                + "    user root\n"
+                + "    group root shell\n"
+                + "    oneshot\n"
+                + "    disabled\n"
+                + "\non property:sys.boot_completed=1\n"
+                + "    start openstation_boot\n"
+                + "OSRC";
+        check("openstation.rc: отдельный сервис openstation_boot без restart adbd в action",
+                p1.contains(rcHeredoc),
+                "openstation.rc is not the kit-shaped service/start action");
+        String adbRcHeredoc = "cat <<'ADBRC' > \"$DATA/openstation_adb.rc.new\"\n"
+                + "on property:sys.boot_completed=1\n"
+                + "    setprop service.adb.tcp.port 5555\n"
+                + "    restart adbd\n"
+                + "ADBRC";
+        check("openstation_adb.rc: отдельный action для TCP ADB",
+                p1.contains(adbRcHeredoc)
+                        && p1.contains("install_odm_file \"$DATA/openstation_adb.rc.new\" /odm/etc/init/openstation_adb.rc 0644 u:object_r:vendor_configs_file:s0 \"$RC_ADB_SHA\""),
+                "openstation_adb.rc heredoc or install line is missing");
+        int bootCheck = p1.indexOf("_boot_check=$(/odm/bin/os-boot --check 2>&1)");
+        int remountRo = p1.indexOf("    odm_remount_ro\n", bootCheck);
+        check("phase1.sh: проверяет os-boot --check до remount ro",
+                bootCheck > 0
+                        && remountRo > bootCheck
+                        && p1.contains("os-boot-check ok"),
+                "phase1.sh must exec-test installed os-boot before reboot");
+        check("openstation_probe.rc: независимая проба init (seclabel shell)",
+                p1.contains("service openstation_probe /system/bin/sh /data/local/tmp/os_probe.sh")
+                        && p1.contains("seclabel u:r:shell:s0")
+                        && p1.contains("start openstation_probe")
+                        && p1.contains("install_odm_file \"$DATA/openstation_probe.rc.new\" /odm/etc/init/openstation_probe.rc 0644 u:object_r:vendor_configs_file:s0 \"$RC_PROBE_SHA\""),
+                "init probe service/rc is missing");
     }
 
     private static int countLines(String text, String exact) {

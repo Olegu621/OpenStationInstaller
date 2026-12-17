@@ -18,7 +18,7 @@ die() { echo "[phase1][ERROR] $*" >&2; exit 1; }
 # строке 623. Свойства adb — не повод падать: best-effort пишем legacy-файл
 # /data/property/<name> (Android 9 читает такие файлы только если не загрузился
 # консолидированный /data/property/persistent_properties, поэтому это подстраховка,
-# а основной механизм — setprop из /odm/etc/init/openstation.rc на boot_completed).
+# а основной механизм — setprop service.adb.tcp.port в /odm/etc/init/openstation_adb.rc на boot_completed).
 set_prop_soft() {
     _sp_name="$1"
     _sp_val="$2"
@@ -572,8 +572,13 @@ else
     esac
     [ "$_avail_odm" -ge 4096 ] || die "недостаточно места на /odm (${_avail_odm} КБ < 4096 КБ)"
 
+    # Mirror the kit's hardware-proven layout exactly: rootd.rc has only the
+    # service plus `start rootd`; ADB belongs to a separate rc file (adbd_tcp.rc).
+    # Gate 46 put restart adbd before start os-boot in one action and used a
+    # hyphenated service name; run 10:23 showed neither a running service nor an
+    # early log, so split the triggers and use a plain service name.
     cat <<'OSRC' > "$DATA/openstation.rc.new"
-service os-boot /odm/bin/os-boot
+service openstation_boot /odm/bin/os-boot
     class main
     user root
     group root shell
@@ -581,13 +586,45 @@ service os-boot /odm/bin/os-boot
     disabled
 
 on property:sys.boot_completed=1
-    setprop persist.adb.tcp.port 5555
-    setprop service.adb.tcp.port 5555
-    restart adbd
-    start os-boot
+    start openstation_boot
 OSRC
     RC_SHA=$(sha256sum "$DATA/openstation.rc.new" 2>/dev/null | cut -d' ' -f1)
     [ -n "$RC_SHA" ] || die "не удалось вычислить SHA-256 openstation.rc"
+    cat <<'ADBRC' > "$DATA/openstation_adb.rc.new"
+on property:sys.boot_completed=1
+    setprop service.adb.tcp.port 5555
+    restart adbd
+ADBRC
+    RC_ADB_SHA=$(sha256sum "$DATA/openstation_adb.rc.new" 2>/dev/null | cut -d' ' -f1)
+    [ -n "$RC_ADB_SHA" ] || die "не удалось вычислить SHA-256 openstation_adb.rc"
+
+    # Independent init probe: run /system/bin/sh with the kit's codex_max.rc
+    # seclabel pattern and leave a marker. If os-boot never logs, this marker
+    # distinguishes an init-parse/trigger failure from an os-boot exec failure.
+    cat <<'PROBE' > "$TMP/os_probe.sh"
+#!/system/bin/sh
+{
+    echo "probe pid=$$ uid=$(id -u 2>/dev/null) ctx=$(cat /proc/self/attr/current 2>/dev/null) enforce=$(getenforce 2>/dev/null)"
+    date 2>/dev/null
+} > /data/local/tmp/os_probe.log 2>&1
+PROBE
+    chmod 755 "$TMP/os_probe.sh"
+    chown 0:0 "$TMP/os_probe.sh" 2>/dev/null || true
+    chcon u:object_r:shell_data_file:s0 "$TMP/os_probe.sh" 2>/dev/null || true
+    cat <<'PRBRC' > "$DATA/openstation_probe.rc.new"
+service openstation_probe /system/bin/sh /data/local/tmp/os_probe.sh
+    class main
+    user root
+    group root shell
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start openstation_probe
+PRBRC
+    RC_PROBE_SHA=$(sha256sum "$DATA/openstation_probe.rc.new" 2>/dev/null | cut -d' ' -f1)
+    [ -n "$RC_PROBE_SHA" ] || die "не удалось вычислить SHA-256 openstation_probe.rc"
 
     _need_stop_osboot=0
     if [ -f /odm/bin/os-boot ]; then
@@ -596,6 +633,7 @@ OSRC
     fi
     if [ "$_need_stop_osboot" = "1" ] && [ -n "$(pidof os-boot 2>/dev/null)" ]; then
         stop os-boot 2>/dev/null || true
+        stop openstation_boot 2>/dev/null || true
         sleep 1
         killall -9 os-boot 2>/dev/null || true
     fi
@@ -607,10 +645,21 @@ OSRC
             mkdir -p "$_dir" || die "не удалось создать $_dir"
         fi
     done
+    chmod 755 /odm/bin /odm/etc /odm/etc/init 2>/dev/null || true
     install_odm_file "$TMP/os_boot" /odm/bin/os-boot 0755 u:object_r:adbd_exec:s0 "$OS_BOOT_SHA"
     install_odm_file "$PERM_SRC" /odm/bin/permissive 0755 u:object_r:system_file:s0 "$PERM_SHA"
     install_odm_file "$DATA/openstation.rc.new" /odm/etc/init/openstation.rc 0644 u:object_r:vendor_configs_file:s0 "$RC_SHA"
-    rm -f "$DATA/openstation.rc.new"
+    install_odm_file "$DATA/openstation_adb.rc.new" /odm/etc/init/openstation_adb.rc 0644 u:object_r:vendor_configs_file:s0 "$RC_ADB_SHA"
+    install_odm_file "$DATA/openstation_probe.rc.new" /odm/etc/init/openstation_probe.rc 0644 u:object_r:vendor_configs_file:s0 "$RC_PROBE_SHA"
+    rm -f "$DATA/openstation.rc.new" "$DATA/openstation_adb.rc.new" "$DATA/openstation_probe.rc.new"
+    # Prove the freshly installed binary execs on this kernel before reboot; if
+    # it cannot, phase 1 fails loud instead of leaving a silent dead boot hook.
+    _boot_check=$(/odm/bin/os-boot --check 2>&1) || die "os-boot --check не выполнился: $_boot_check"
+    case "$_boot_check" in
+        *"os-boot-check ok"*) ;;
+        *) die "os-boot --check вернул неожиданный ответ: $_boot_check" ;;
+    esac
+    say "os-boot --check: бинарник запускается"
     odm_remount_ro
     say "Автозапуск установлен в /odm (ro подтверждён)"
 fi
@@ -991,7 +1040,7 @@ chmod 755 "$DATA" 2>/dev/null || true
 chmod 644 "$DATA/install-phase1.log" 2>/dev/null || true
 # Drop boot-chain logs from the previous boot so gate-46 diagnostics can never
 # mistake a stale os-boot.log for output of the boot that phase 2 is checking.
-rm -f /data/local/tmp/os-boot.log "$DATA/os-boot.log" "$DATA/boot.log" 2>/dev/null || true
+rm -f /data/local/tmp/os-boot.log /data/local/tmp/os_probe.log "$DATA/os-boot.log" "$DATA/boot.log" 2>/dev/null || true
 # Durable success marker: the wrapper's exit file is written just before reboot;
 # on run 05:40 it vanished during the reboot while phase 1 had already succeeded.
 printf 'PHASE1_DONE=1\n' > "$DATA/phase1.state" 2>/dev/null || true

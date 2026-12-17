@@ -85,7 +85,7 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 | 4. Offer 0921 | `OtaProvider` serving official ZIP | Official URL + hash known; 884 MB cannot be bundled in APK — download/cache or user-supplied file needed |
 | 5. ADB activation | `AdbActivator`: wait for TCP 5555, probe uid | Quasar config fields documented; raw ADB client exists |
 | 6. Root | `RootInstaller`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; hardware check pending |
-| 7. Persistence | `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` → `os_boot.sh` / `rc_block.sh` + ADB guard | Gate 32 moved persistence to `/odm`; gate 46 adds the early log and shell-domain permissive (hardware proof pending) |
+| 7. Persistence | `/odm/etc/init/openstation.rc` → `openstation_boot` (`/odm/bin/os-boot`) → `os_boot.sh` / `rc_block.sh` + ADB guard; separate `openstation_adb.rc` restarts adbd, `openstation_probe.rc` is the init probe | Gate 32 moved persistence to `/odm`; gates 46–47 add the early log/shell-domain permissive and split rc actions + probe (hardware proof pending `openstationd`) |
 | 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49); `AB_DAEMON`/`PHASE2_DONE` proof pending gate 46 hardware run |
 
 ## BLE provisioning protocol — VERIFIED (2026-12-13)

@@ -356,7 +356,14 @@ static void write_log_header(int log_fd, int mali_waits, int flips, int perm_ok)
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--check") == 0) {
+        const char msg[] = "os-boot-check ok\n";
+        ssize_t ignored = write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+        (void)ignored;
+        return 0;
+    }
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_stop_signal;

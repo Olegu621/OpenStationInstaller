@@ -562,3 +562,48 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   `adbd_exec`; neither proves the service or file is absent. The early log at
   `/data/local/tmp/os-boot.log` is the authoritative indicator of whether
   `os-boot` started.
+
+## 12. Gate 47: split rc actions, rename service, init probe and `--check`
+
+- **Hardware result of gate 46 (log `OpenStation-20261217-102359.txt`)**: phase 1
+  finished with code 0 at 10:16:55, the station rebooted and came up at 10:16:56.
+  Phase 2 installed both APKs (`Success`), selected OpenStation IME and HOME
+  (`Status: ok`), then waited the full 4 minutes (its output is buffered and
+  printed at 10:21:20–21). The daemon was absent; the diagnostics block at
+  10:21:21 showed `ENF=Enforcing`, `BOOT=1`, empty `OSBOOT_SVC/PID/DAEMON_PID`,
+  no `/data/local/tmp/os-boot.log`, no `$DATA/os-boot.log`, and the files in
+  `/odm` present (`openstation.rc` 253 B, `/odm/bin/permissive` 98076 B
+  `system_file`). `ls /odm/bin/os-boot` was denied for shell (`adbd_exec`), and
+  `init.svc.os-boot` was denied as before. The absence of the early log means
+  the gate-46 `os-boot` left no trace of having started; this did not yet
+  distinguish init parse/action failure from an os-boot execution failure.
+- **Changes (gate 47)**:
+  - `openstation.rc` now defines only `service openstation_boot /odm/bin/os-boot`
+    plus `on property:sys.boot_completed=1 → start openstation_boot` (mirroring
+    the kit's `rootd.rc`, which only starts its service). `restart adbd` moved to
+    a separate `/odm/etc/init/openstation_adb.rc` (`setprop
+    service.adb.tcp.port 5555` + `restart adbd`), mirroring the kit's separate
+    `adbd_tcp.rc`; the old combined action is gone.
+  - A separate `/odm/etc/init/openstation_probe.rc` starts
+    `/system/bin/sh /data/local/tmp/os_probe.sh` as root in the shell domain
+    (`seclabel u:r:shell:s0`, the kit's `codex_max.rc` pattern) at
+    `sys.boot_completed=1`; the script writes `/data/local/tmp/os_probe.log`.
+    Presence of that file proves init parsed `/odm/etc/init` and ran the action;
+    its absence points at init/rc parsing or the trigger.
+  - `/odm/bin/os-boot --check` prints `os-boot-check ok` and exits 0;
+    `phase1.sh` runs it after install and before `odm_remount_ro`, so a binary
+    that cannot execute on the station fails in phase 1 instead of silently at
+    cold boot.
+  - Diagnostics read `init.svc.openstation_boot` (and legacy `init.svc.os-boot`),
+    list and print all three rc files (`openstation.rc`,
+    `openstation_adb.rc`, `openstation_probe.rc`), print
+    `/data/local/tmp/os_probe.log`, and collect init/no-such-service/AVC lines
+    from `logcat -b all` and `dmesg 2>/dev/null` in addition to the previous
+    early-log and file checks. `phase1.sh` also removes stale
+    `/data/local/tmp/os_probe.log` before reboot.
+- **Expected proof**: if init/rc is healthy, `/data/local/tmp/os_probe.log`
+  exists and the early `/data/local/tmp/os-boot.log` shows `start ...`; if the
+  probe exists but the early log does not, the failure is inside `os-boot`
+  execution (or its service definition); if neither exists, init did not parse
+  or trigger the rc. Full success is still `Permissive`, `AB_DAEMON`,
+  `PHASE2_DONE`, `:8080` LISTEN, and a running `openstationd`.

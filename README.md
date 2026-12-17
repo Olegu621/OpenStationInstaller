@@ -758,6 +758,40 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `BUILD SUCCESSFUL in 54s`, лог `work/gate46-build.log`; APK 99 141 066 Б,
   SHA-256 `f1c3d49a0ef98404ded37043cab1f5c21c732312b14042434f00e98bb7e00820`,
   копия — `OpenStationInstaller-1.0.0-gate46.apk`.
+- Gate 47 (2026-12-17, раздельные rc-действия, `openstation_boot`, проба init и `--check`):
+  прогон gate 46 (лог 10:23) снова дошёл до фазы 2: фаза 1 завершилась
+  кодом 0 в 10:16:55, станция загрузилась, APK установились, IME и HOME
+  выбраны (`Status: ok`), но после 4-минутного ожидания `openstationd`
+  отсутствовал; диагностика показала `ENF=Enforcing`, `OSBOOT_SVC/PID=`,
+  `DAEMON_PID=`, отсутствие `/data/local/tmp/os-boot.log` и
+  `$DATA/os-boot.log` при наличии файлов в `/odm` (`openstation.rc` 253 Б,
+  `/odm/bin/permissive` 98076 Б). Ранний лог gate 46 не появился, значит
+  `os-boot` не оставил следов старта. Gate 47 повторяет проверенную
+  структуру кита (`rootd.rc` + отдельный `adbd_tcp.rc`, `codex_max.rc`):
+  (1) сервис переименован `os-boot` → `openstation_boot`, а `restart adbd`
+  вынесен в отдельный `/odm/etc/init/openstation_adb.rc` (в `openstation.rc`
+  остался только `service openstation_boot` + `start openstation_boot`);
+  (2) добавлен независимый `/odm/etc/init/openstation_probe.rc` с сервисом
+  `/system/bin/sh /data/local/tmp/os_probe.sh` под `seclabel u:r:shell:s0`,
+  пишущий `/data/local/tmp/os_probe.log` — маркер отличит отказ init/rc от
+  отказа `os-boot`; (3) `/odm/bin/os-boot` получил быстрый режим `--check`
+  (`os-boot-check ok`), и `phase1.sh` проверяет его до `odm_remount_ro`;
+  (4) диагностика фазы 2 читает `init.svc.openstation_boot` (и старый
+  `init.svc.os-boot`), перечисляет и печатает `openstation.rc`,
+  `openstation_adb.rc`, `openstation_probe.rc`, `/data/local/tmp/os_probe.log`,
+  а также ищет причины в `logcat -b all` и `dmesg` (init/no such service/
+  `avc: denied`). `phase1.sh` перед reboot чистит и `/data/local/tmp/os_probe.log`.
+  Проверки: `boot/os-boot` 696 800 Б, SHA-256
+  `a32f1f469f74520873f7964b81612cbd853c9af904379f1fdbd50f86d4018f02`;
+  сборка `BUILD SUCCESSFUL in 28s` (`work/gate47-build.log`); самотест APK
+  на `emulator-5556`: **103 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate47-selftest.log`); `checks/phase2_apps.sh` — 34 сценария PASS
+  + `Phase2Result: 16 checks passed`; `SetupResultText` — 7 checks passed;
+  `dash -n` phase1/phase2 — exit 0; APK 99 142 203 Б, SHA-256
+  `19c063e908a77d9208247e624ccef3f25a64aa3314997547041795b4368fcbe5`,
+  копия — `OpenStationInstaller-1.0.0-gate47.apk`. Прогон gate 47 на железе
+  ожидает сброса станции; доказательство — `Permissive`, ранний лог или лог
+  пробы, `AB_DAEMON`, `PHASE2_DONE` и порт `:8080`.
 - На реальном железе (Station Max) end-to-end ещё не проверялось — протокол в
   `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на железе до 0921 + ADB +
   доставленного эксплойта; gate 25 дошёл до root + permissive и 56 МБ передач;
@@ -770,13 +804,14 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   дошедший до фазы 2: APK установились, IME и HOME выбраны, но `openstationd`
   не ответил в течение 30 с (исправляется ожиданием и диагностикой gate 45).
   17.12 07:49 (gate 45 APK) — фаза 2 установила APK, лаунчер открылся, но и через
-  4 минуты `openstationd` не появился: диагностика показала `ENF=Enforcing` и
-  отсутствие логов `os-boot`. Gate 46 запускает permissive через `/system/bin/sh`
-  (в проверенном shell-домене), ограничивает каждый вызов 10 с с SIGKILL и пишет
-  ранний лог `/data/local/tmp/os-boot.log`, который на следующем прогоне покажет
-  точную причину, если переключение снова не удастся. Подтверждения
-  `AB_DAEMON`, `PHASE2_DONE` и порта `:8080` на железе ещё не получено; нужен
-  прогон gate 46 на сброшенной в setup станции. Отдельно:
+  17.12 10:23 (gate 46 APK) — фаза 1 завершилась кодом 0, станция загрузилась,
+  APK установились, лаунчер открылся, но и через 4 минуты `openstationd` не
+  появился: `ENF=Enforcing`, ранний `/data/local/tmp/os-boot.log` и логи
+  `os-boot` отсутствуют. Gate 47 разделяет rc-действия (`openstation.rc` /
+  `openstation_adb.rc`), переименовывает сервис в `openstation_boot`, добавляет
+  независимую пробу init и `os-boot --check`. Подтверждения `AB_DAEMON`,
+  `PHASE2_DONE` и порта `:8080` на железе ещё не получено; нужен прогон
+  gate 47 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

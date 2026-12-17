@@ -70,7 +70,7 @@ final class InstallerEngine {
     static final String HASH_DAEMON =
             "237432b516834f8313aabe54e8a0d83dd57ce568308089fd5181d1548c27dff0";
     static final String HASH_OS_BOOT =
-            "cba401dc94b7eb6db583bca3bdc9fe88647b6cc3c86f471dd5fcf81f44461f59";
+            "a32f1f469f74520873f7964b81612cbd853c9af904379f1fdbd50f86d4018f02";
     static final String PERMISSIVE_FLIP_ADDR_0921 = "0x291352c";
 
     /**
@@ -1871,20 +1871,32 @@ final class InstallerEngine {
     static String phase2DiagnosticsCommand() {
         return "echo ENF=$(getenforce 2>/dev/null); "
                 + "echo BOOT=$(getprop sys.boot_completed 2>/dev/null); "
-                + "echo OSBOOT_SVC=$(getprop init.svc.os-boot 2>/dev/null); "
+                + "echo OSBOOT_SVC=$(getprop init.svc.openstation_boot 2>/dev/null); "
+                + "echo OSBOOT_OLD_SVC=$(getprop init.svc.os-boot 2>/dev/null); "
                 + "echo OSBOOT_PID=$(pidof os-boot 2>/dev/null); "
                 + "echo DAEMON_PID=$(pidof openstationd 2>/dev/null); "
                 + "echo --- files ---; "
                 + "ls -ldZ /odm/etc/init /data/local/openstation /data/local/tmp 2>&1; "
                 + "ls -lZ /odm/bin/os-boot /odm/bin/permissive /odm/etc/init/openstation.rc "
+                + "/odm/etc/init/openstation_adb.rc /odm/etc/init/openstation_probe.rc "
                 + DATA + "/os_boot.sh " + DATA + "/rc_block.sh " + DATA + "/openstationd "
-                + "/data/local/tmp/os-boot.log 2>&1; "
+                + "/data/local/tmp/os-boot.log /data/local/tmp/os_probe.log 2>&1; "
+                + "echo --- openstation.rc ---; cat /odm/etc/init/openstation.rc 2>&1; "
+                + "echo --- openstation_adb.rc ---; cat /odm/etc/init/openstation_adb.rc 2>&1; "
+                + "echo --- openstation_probe.rc ---; cat /odm/etc/init/openstation_probe.rc 2>&1; "
+                + "echo --- probe ---; cat /data/local/tmp/os_probe.log 2>&1; "
                 + "echo --- early os-boot.log ---; tail -n 30 /data/local/tmp/os-boot.log 2>/dev/null; "
                 + "echo --- os-boot.log ---; tail -n 12 " + DATA + "/os-boot.log 2>/dev/null; "
                 + "echo --- boot.log ---; tail -n 15 " + DATA + "/boot.log 2>/dev/null; "
                 + "echo --- ps ---; ps -ef 2>/dev/null | grep -E 'os-boot|openstationd' | grep -v grep; "
                 + "echo --- logcat ---; logcat -d -t 400 2>/dev/null "
                 + "| grep -Ei 'os-boot|openstationd|permissive|avc: denied' | tail -n 20; "
+                + "echo --- init logcat ---; logcat -d -b all -t 2000 2>/dev/null "
+                + "| grep -Ei 'osboot|os-boot|openstation|invalid service|Cannot find|Could not start|avc: denied' "
+                + "| tail -n 60; "
+                + "echo --- dmesg ---; dmesg 2>/dev/null "
+                + "| grep -Ei 'osboot|os-boot|openstation|invalid service|init:.*(Parsing|starting service)|avc: denied' "
+                + "| tail -n 40; "
                 + "echo --- end ---";
     }
 

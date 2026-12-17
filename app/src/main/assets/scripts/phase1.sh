@@ -116,12 +116,14 @@ odm_remount_ro() {
         sync 2>/dev/null || true
         mount -o ro,remount /odm 2>/dev/null || mount -o remount,ro /odm 2>/dev/null || die "не удалось вернуть /odm в ro"
     fi
-    ODM_MOUNTED_RW=0
     _opts=$(odm_mount_opts) || die "/odm не найден в /proc/mounts"
     case ",$_opts," in
         *,ro,*) ;;
         *) die "/odm не перешёл в read-only ($_opts)" ;;
     esac
+    # Disarm the EXIT trap only after ro is proven; otherwise a die above could
+    # leave /odm rw for the next boot.
+    ODM_MOUNTED_RW=0
 }
 
 install_odm_file() {
@@ -154,6 +156,11 @@ install_odm_file() {
     chown 0:0 "$_tmp" || die "ошибка chown $_tmp"
     chmod "$_mode" "$_tmp" || die "ошибка chmod $_tmp"
     chcon "$_label" "$_tmp" || die "ошибка chcon $_tmp"
+    _tmp_sha=$(sha256sum "$_tmp" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_tmp_sha" != "$_want_sha" ]; then
+        rm -f "$_tmp" 2>/dev/null || true
+        die "не совпал SHA-256 $_tmp ($_tmp_sha != $_want_sha)"
+    fi
     sync
     mv -f "$_tmp" "$_dst" || die "ошибка замены $_dst"
     sync
@@ -175,10 +182,14 @@ find_permissive_src() {
 
 pkg_is_inactive() {
     _p="$1"
-    if pm list packages -d 2>/dev/null | grep -qx "package:$_p"; then
+    _all=$(pm list packages 2>/dev/null) || return 1
+    [ -n "$_all" ] || return 1
+    printf '%s\n' "$_all" | grep -q '^package:android$' || return 1
+    _dis=$(pm list packages -d 2>/dev/null) || return 1
+    if printf '%s\n' "$_dis" | grep -qx "package:$_p"; then
         return 0
     fi
-    if ! pm list packages 2>/dev/null | grep -qx "package:$_p"; then
+    if ! printf '%s\n' "$_all" | grep -qx "package:$_p"; then
         return 0
     fi
     return 1
@@ -601,19 +612,21 @@ ADBRC
     # Independent init probe: run /system/bin/sh with the kit's codex_max.rc
     # seclabel pattern and leave a marker. If os-boot never logs, this marker
     # distinguishes an init-parse/trigger failure from an os-boot exec failure.
-    cat <<'PROBE' > "$TMP/os_probe.sh"
+    # The script lives in root-owned $DATA, not in shell-writable /data/local/tmp.
+    cat <<'PROBE' > "$DATA/os_probe.sh"
 #!/system/bin/sh
 {
     echo "probe pid=$$ uid=$(id -u 2>/dev/null) ctx=$(cat /proc/self/attr/current 2>/dev/null) enforce=$(getenforce 2>/dev/null)"
     date 2>/dev/null
 } > /data/local/tmp/os_probe.log 2>&1
+chmod 644 /data/local/tmp/os_probe.log 2>/dev/null || true
 PROBE
-    chmod 755 "$TMP/os_probe.sh"
-    chown 0:0 "$TMP/os_probe.sh" 2>/dev/null || true
-    chcon u:object_r:shell_data_file:s0 "$TMP/os_probe.sh" 2>/dev/null || true
+    chmod 755 "$DATA/os_probe.sh"
+    chown 0:0 "$DATA/os_probe.sh" 2>/dev/null || true
+    chcon u:object_r:shell_data_file:s0 "$DATA/os_probe.sh" 2>/dev/null || true
     cat <<'PRBRC' > "$DATA/openstation_probe.rc.new"
-service openstation_probe /system/bin/sh /data/local/tmp/os_probe.sh
-    class main
+service openstation_probe /system/bin/sh /data/local/openstation/os_probe.sh
+    class late_start
     user root
     group root shell
     seclabel u:r:shell:s0
@@ -632,7 +645,6 @@ PRBRC
         [ "$_cur_boot_sha" = "$OS_BOOT_SHA" ] || _need_stop_osboot=1
     fi
     if [ "$_need_stop_osboot" = "1" ] && [ -n "$(pidof os-boot 2>/dev/null)" ]; then
-        stop os-boot 2>/dev/null || true
         stop openstation_boot 2>/dev/null || true
         sleep 1
         killall -9 os-boot 2>/dev/null || true
@@ -787,7 +799,7 @@ if [ -f /data/system/users/0.xml ]; then
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$in_dpr" -eq 1 ]; then
             case "$line" in
-                *"</device_policy_restrictions>"*|*"/>"*)
+                *"</device_policy_restrictions>"*)
                     in_dpr=0
                     ;;
             esac
@@ -804,6 +816,10 @@ if [ -f /data/system/users/0.xml ]; then
         esac
         printf '%s\n' "$line" >> /data/system/users/0.xml.openstation_tmp
     done < /data/system/users/0.xml
+    if [ "$in_dpr" -eq 1 ]; then
+        rm -f /data/system/users/0.xml.openstation_tmp 2>/dev/null || true
+        die "users/0.xml: блок device_policy_restrictions не закрыт — файл не изменён"
+    fi
     [ -s /data/system/users/0.xml.openstation_tmp ] || die "отфильтрованный users/0.xml пуст"
     mv /data/system/users/0.xml.openstation_tmp /data/system/users/0.xml
     chmod 600 /data/system/users/0.xml 2>/dev/null || true
@@ -922,16 +938,22 @@ fi
 start || true
 
 say "Ожидание загрузки Android"
+booted=0
 i=0
 while [ $i -lt 90 ]; do
-    [ "$(getprop sys.boot_completed | tr -d '\r\n')" = "1" ] && break
+    if [ "$(getprop sys.boot_completed | tr -d '\r\n')" = "1" ]; then
+        booted=1
+        break
+    fi
     i=$((i+1))
     sleep 2
 done
+[ "$booted" -eq 1 ] || die "Android не загрузился за 180 с (sys.boot_completed != 1)"
 rm -f "$DATA/tmp_guard.pid"
 reassert_adb_key
 
 say "Ожидание готовности system_server и package manager"
+ready=0
 i=0
 while [ $i -lt 60 ]; do
     cur_ss=$(pidof system_server 2>/dev/null || true)
@@ -939,8 +961,9 @@ while [ $i -lt 60 ]; do
         sc=$(service check settings 2>/dev/null | tr -d '\r\n')
         pc=$(service check package 2>/dev/null | tr -d '\r\n')
         case "$sc:$pc" in
-            *found*:*found*)
+            *": found"*:*": found"*)
                 if pm path android >/dev/null 2>&1; then
+                    ready=1
                     break
                 fi
                 ;;
@@ -949,6 +972,12 @@ while [ $i -lt 60 ]; do
     i=$((i+1))
     sleep 2
 done
+[ "$ready" -eq 1 ] || die "system_server/PackageManager не готовы за 120 с"
+
+all_u=$(pm list packages -u 2>/dev/null) || true
+if ! printf '%s\n' "$all_u" | grep -q '^package:android$'; then
+    die "PackageManager не вернул список пакетов"
+fi
 
 if [ -f /data/system/device_owner_2.xml ] || [ -f /data/system/device_owner.xml ]; then
     die "device_owner появился повторно после перезапуска system_server!"
@@ -958,7 +987,7 @@ say "Отключение сервисов Яндекса (проход 2 — п
 am task lock stop 2>/dev/null || true
 dpm remove-active-admin com.yandex.tv.services.platform/.brick.BrickDeviceAdminReceiver 2>/dev/null || true
 for p in $PKGS_DISABLE; do
-    pm list packages -u 2>/dev/null | grep -qx "package:$p" || continue
+    printf '%s\n' "$all_u" | grep -qx "package:$p" || continue
     if pkg_is_inactive "$p"; then
         continue
     fi
@@ -987,7 +1016,7 @@ for p in $PKGS_DISABLE; do
 done
 
 for crit in com.yandex.tv.services com.yandex.tv.setupwizard com.yandex.tv.home com.yandex.launcher.updaterapp com.yandex.io.sdk; do
-    if pm list packages -u 2>/dev/null | grep -qx "package:$crit"; then
+    if printf '%s\n' "$all_u" | grep -qx "package:$crit"; then
         if ! pkg_is_inactive "$crit"; then
             crit_apk=$(pm path "$crit" 2>/dev/null | head -n 1 | sed 's/^package://;s/\r//g')
             if [ -z "$crit_apk" ] || [ -f "$crit_apk" ]; then
@@ -1036,6 +1065,7 @@ if [ -f "$TMP/firmware_manifest.json" ]; then
 fi
 
 chown -R 0:0 "$DATA" 2>/dev/null || true
+chmod -R go-w "$DATA" 2>/dev/null || true
 chmod 755 "$DATA" 2>/dev/null || true
 chmod 644 "$DATA/install-phase1.log" 2>/dev/null || true
 # Drop boot-chain logs from the previous boot so gate-46 diagnostics can never

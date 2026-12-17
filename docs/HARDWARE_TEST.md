@@ -1,11 +1,13 @@
 # Hardware test protocol — factory reset → 0921 → ADB → root → OpenStation
 
 Status: hardware-tested through the `0921 → ADB → root → payload → phase 1 → reboot →
-phase 2 APK/IME/HOME` path (gates 23–27c, 2026-12-15; runs 06:37 and 07:49 on
-2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
-SELinux permissive chain is not yet proven on hardware: runs 06:37/07:49 ended with
+phase 2 APK/IME/HOME` path (gates 23–46, 2026-12-15..17; runs 06:37, 07:49 and 10:23
+on 2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
+SELinux permissive chain is not proven on hardware: all three runs ended with
 `openstationd` absent, so `AB_DAEMON`, `PHASE2_DONE` and `:8080` LISTEN are still
-unobserved; gate 46 is the next run (section 11). The 05:38 run exposed two earlier
+unobserved. Gates 47–48 are built and checked by host/emulator tests (the latest
+hardware log 10:23 belongs to the gate-46 APK); the gate-48 hardware run is next
+(sections 12–13). The 05:38 run exposed two earlier
 phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
 (fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
 `rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
@@ -365,9 +367,10 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   more phase-1 steps and `PHASE1_DONE`, never by exit 1.
 - **Phase 1 final block**: `setting global adb_enabled=1` is applied; after reboot
   `settings get global adb_enabled` must print `1`.
-- **Phase 2**: the journal must contain `OK: com.openstation.ime`,
-  `OK: com.openstation.launcher`, and either `панель :8080 слушает` or the 30-second
-  warning; a missing package is `[phase2][ERROR]` and a non-zero phase-2 result.
+- **Phase 2**: the journal must contain `[phase2] Установка OpenStationIME` and
+  `[phase2] Установка OpenStationLauncher` with `Success`, `Порт :8080 слушает`,
+  and `[phase2] PHASE2_DONE`; a missing package or a daemon/panel check failure is
+  `[phase2][ERROR]` and a non-zero phase-2 result.
 - **Persistence path**: the journal must show `Персистентность: /odm (rc_local на 0921
   не сохраняется)` and `Установка автозапуска холодной загрузки в /odm` — and must
   **not** show `Внедрение автозапуска openstationd в /vendor/bin/rc_local.sh`. On
@@ -381,9 +384,10 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   so a phase 1 that died between its `touch` and its own `rm` cannot disable the ADB
   guard on later boots. After a crashed run and a power cycle,
   `adbd-guard.log` must show fresh guard work, never a silently paused loop.
-- **Cold-boot ADB**: `/odm/etc/init/openstation.rc` now runs `restart adbd` (not
-  `start`) at `sys.boot_completed=1`, matching the kit's hardware-proven
-  `/odm/etc/init/adbd_tcp.rc`. Right after the phase-1 reboot, `getprop init.svc.adbd`
+- **Cold-boot ADB**: `/odm/etc/init/openstation_adb.rc` runs `setprop
+  service.adb.tcp.port 5555` + `restart adbd` at `sys.boot_completed=1` (separate
+  from `openstation.rc`, which only starts `openstation_boot`), matching the kit's
+  hardware-proven `adbd_tcp.rc`. Right after the phase-1 reboot, `getprop init.svc.adbd`
   must be `running` and `/proc/net/tcp` must show `:15B3` without waiting for the
   guard. If `/data/local/openstation/adbd-guard.log` contains
   `adbd running без TCP-порта — restart adbd`, the rc trigger did not fire — check the
@@ -451,32 +455,35 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   via Mali → `/data/local/openstation/os_boot.sh` → `rc_block.sh` → `openstationd`)
   may simply not have finished in the first ~50 seconds after boot; the run log has
   no station diagnostic to distinguish a slow chain from a broken one.
-- **New behaviour**: `phase2.sh` logs `Ожидание openstationd (до 4 минут после
-  перезагрузки)` and polls `pidof openstationd` for up to 120 × 2 s. On success the
-  existing snapshot contract (`AB_IME`, `AB_LAUNCHER`, `AB_DEFAULT_IME`, `AB_HOME`,
-  `AB_DAEMON`, `PHASE2_DONE`) and the `:8080` LISTEN check (now up to 60 s) are
-  unchanged. A daemon that is still missing after 4 minutes fails phase 2, as before.
-- **Failure diagnostics**: if `Phase2Result.verify` rejects the phase-2 reply, the
-  app logs a `---- диагностика фазы 2 ----` block (read-only ADB shell, 20 s):
-  `getenforce`, `sys.boot_completed`, `init.svc.os-boot`, pid of `os-boot` and
-  `openstationd`; `ls -lZ` of `/odm/bin/os-boot`, `/odm/bin/permissive`,
-  `/odm/etc/init/openstation.rc`, `$DATA/os_boot.sh`, `$DATA/rc_block.sh`,
-  `$DATA/openstationd`; tails of `$DATA/os-boot.log` and `$DATA/boot.log`; `ps`
-  lines for `os-boot`/`openstationd`; and the last 12 `logcat` lines matching
-  `os-boot|openstationd|permissive|avc: denied`.
+- **New behaviour (current after gate 48)**: `phase2.sh` logs `Ожидание openstationd
+  (до 7 минут после перезагрузки)` and polls `pidof openstationd` for up to
+  210 × 2 s. The `:8080` LISTEN check (up to 60 s) is now part of the contract: a daemon
+  that does not listen fails phase 2 with `openstationd не слушает порт :8080`.
+  Success requires the snapshot contract (`AB_IME`, `AB_LAUNCHER`, `AB_DEFAULT_IME`,
+  `AB_HOME`, `AB_DAEMON`, `PHASE2_DONE`). Gate 45 originally introduced a 4-minute
+  wait; gate 48 raised it to 7 minutes.
+- **Failure diagnostics**: if `Phase2Result.verify` rejects the phase-2 reply or the
+  phase-2 shell throws, the app logs a `---- диагностика фазы 2 ----` block (read-only
+  ADB shell, 60 s): `getenforce`, `sys.boot_completed`, `OSBOOT_PID=$(pidof os-boot)`,
+  `DAEMON_PID=$(pidof openstationd)`; `ls -lZ` of `/odm/bin/os-boot`,
+  `/odm/bin/permissive`, all three `/odm/etc/init/openstation*.rc` files,
+  `$DATA/os_boot.sh`, `$DATA/os_probe.sh`, `$DATA/rc_block.sh`,
+  `$DATA/openstationd`; `/data/local/tmp/os_probe.log`, early and main logs;
+  `ps`; and init/AVC lines from `logcat -b all` and `dmesg 2>/dev/null`.
+  `init.svc.*` is deliberately not read: shell gets `avc: denied init_svc_prop`.
 - **What proves success**: `Фаза 2: оба APK, клавиатура, домашний экран и openstationd
   проверены`, `AB_DAEMON=<pid>`, `PHASE2_DONE`, `Порт :8080 слушает`, and
   `OpenStation 2.0.3 установлен. Веб-пульт: http://<ip>:8080/#wizard`.
-- **If diagnostics show**:
-  - `OSBOOT_SVC=running`, `OSBOOT_PID` present, `getenforce=Permissive` yet no
-    daemon — look at `boot.log` tail for the daemon's own error and `ps` for a
-    crash loop;
-  - `OSBOOT_SVC=running`, `getenforce=Enforcing` — os-boot is still retrying the
-    Mali flip; if it never reaches Permissive, the next gate must inspect
-    `os-boot.log` (flip attempts) and `logcat` AVC denials;
-  - `OSBOOT_SVC=stopped`, no pid, no `os-boot.log` — `start os-boot` did not run or
-    the binary failed before logging; check the rc label/context and init logs in
-    the `logcat` block.
+- **If diagnostics show** (current field names):
+  - `OSBOOT_PID` present, `getenforce=Permissive` yet no daemon — look at
+    `boot.log` tail for the daemon's own error and `ps` for a crash loop;
+  - `OSBOOT_PID` present, `getenforce=Enforcing` — os-boot is still retrying the
+    Mali flip; if it never reaches Permissive, inspect `/data/local/tmp/os-boot.log`
+    (flip attempts) and `logcat` AVC denials;
+  - `OSBOOT_PID` empty, no early log and no probe log — `openstation_boot` did not
+    start and the probe did not run: check `/odm/etc/init` label/context and init
+    parse/trigger lines in the `logcat` block; if the probe log exists but the early
+    log does not, init works and `os-boot` itself failed.
 
 ## 11. Gate 46: cold-boot permissive must run in the shell domain and leave an early log
 
@@ -585,25 +592,93 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
     service.adb.tcp.port 5555` + `restart adbd`), mirroring the kit's separate
     `adbd_tcp.rc`; the old combined action is gone.
   - A separate `/odm/etc/init/openstation_probe.rc` starts
-    `/system/bin/sh /data/local/tmp/os_probe.sh` as root in the shell domain
-    (`seclabel u:r:shell:s0`, the kit's `codex_max.rc` pattern) at
-    `sys.boot_completed=1`; the script writes `/data/local/tmp/os_probe.log`.
-    Presence of that file proves init parsed `/odm/etc/init` and ran the action;
-    its absence points at init/rc parsing or the trigger.
+    `/system/bin/sh /data/local/openstation/os_probe.sh` as root in the shell domain
+    (`seclabel u:r:shell:s0`, `class late_start`, the kit's `codex_max.rc` pattern) at
+    `sys.boot_completed=1`; the script is root-owned 755 with label
+    `shell_data_file` (otherwise the shell domain cannot read it under Enforcing) and
+    writes `/data/local/tmp/os_probe.log` (chmod 644). Presence of that file proves
+    init parsed `/odm/etc/init` and ran the action; its absence points at init/rc
+    parsing or the trigger.
   - `/odm/bin/os-boot --check` prints `os-boot-check ok` and exits 0;
     `phase1.sh` runs it after install and before `odm_remount_ro`, so a binary
     that cannot execute on the station fails in phase 1 instead of silently at
     cold boot.
-  - Diagnostics read `init.svc.openstation_boot` (and legacy `init.svc.os-boot`),
-    list and print all three rc files (`openstation.rc`,
-    `openstation_adb.rc`, `openstation_probe.rc`), print
-    `/data/local/tmp/os_probe.log`, and collect init/no-such-service/AVC lines
-    from `logcat -b all` and `dmesg 2>/dev/null` in addition to the previous
-    early-log and file checks. `phase1.sh` also removes stale
-    `/data/local/tmp/os_probe.log` before reboot.
+  - Diagnostics do not read `init.svc.*` (shell is denied `init_svc_prop`); they
+    print `OSBOOT_PID=$(pidof os-boot)`, `DAEMON_PID`, list and print all three rc
+    files (`openstation.rc`, `openstation_adb.rc`, `openstation_probe.rc`), print
+    `/data/local/tmp/os_probe.log` and `$DATA/os_probe.sh`, and collect
+    init/no-such-service/AVC lines from `logcat -b all` and `dmesg 2>/dev/null` in
+    addition to the previous early-log and file checks. `phase1.sh` also removes
+    stale `/data/local/tmp/os_probe.log` before reboot.
 - **Expected proof**: if init/rc is healthy, `/data/local/tmp/os_probe.log`
   exists and the early `/data/local/tmp/os-boot.log` shows `start ...`; if the
   probe exists but the early log does not, the failure is inside `os-boot`
   execution (or its service definition); if neither exists, init did not parse
   or trigger the rc. Full success is still `Permissive`, `AB_DAEMON`,
   `PHASE2_DONE`, `:8080` LISTEN, and a running `openstationd`.
+
+## 13. Gate 48: deep-audit hardening before the next hardware run
+
+- **Status**: hardware run not yet performed. The last hardware log
+  (`OpenStation-20261217-102359.txt`, 10:23) belongs to the gate-46 APK; gate 47
+  and gate 48 changes await a fresh factory-reset station run. This section is the
+  current expected behaviour and supersedes older field names in sections 10–12.
+- **Changes**:
+  - probe init: `/data/local/openstation/os_probe.sh` is root-owned 755 with
+    `chcon u:object_r:shell_data_file:s0` (shell domain can read it under
+    Enforcing), `openstation_probe.rc` uses `class late_start`, probe log is
+    `chmod 644`; `phase1.sh` keeps the probe out of shell-writable `/data/local/tmp`.
+  - `tools/os_boot.c` (697 824 B, SHA-256
+    `557d7337f9e6f2cef4a018b29f48a5e3860e5ea24ebe699e3c140d595118def4`):
+    `CLOCK_MONOTONIC` deadlines (station clock can jump on cold boot), total
+    permissive budget capped at 150 s, bounded post-SIGKILL reap (2 s, WNOHANG),
+    boot script stays in the init service process group, EINTR retries, `--check`
+    returns non-zero on a short write. Fail-closed: no boot script without
+    Permissive.
+  - `phase2.sh`: waits 210 × 2 s (7 min) for `openstationd`; `:8080` LISTEN is now
+    mandatory (`openstationd не слушает порт :8080` fails phase 2); snapshot and
+    `Phase2Result` contract unchanged (20 checks in `Phase2ResultCheck`).
+  - `phase1.sh` (48 831 B, SHA-256
+    `526b0212fea47156d3d4818463dcf13c22fc939465164186e71794bdc8a0f82a`):
+    fail-closed `sys.boot_completed`/PackageManager readiness waits, package listing
+    validated with `package:android`, `users/0.xml` restriction stripper ends only
+    on `</device_policy_restrictions>` and refuses to replace a file with an
+    unclosed block, ODM file SHA-256 checked before `mv`, `chmod -R go-w "$DATA"`
+    at the end.
+  - ADB/network: `AdbClient` handshake uses one absolute deadline for all reads, a
+    90 s socket watchdog covers blocking writes, `AdbClient.closeActive()` closes
+    live sockets on cancel, short sync input throws instead of reporting success,
+    `chunkSize` never exceeds negotiated `maxPayload`, close wakes opened waiters.
+    Empty/unreadable `boot_id` no longer bypasses the reboot guard.
+    `ShizukuNetworkService` no longer exposes the SoftAP passphrase; `LogExport`
+    redacts `ap_passphrase`-style names and `Authorization: Bearer`; Shizuku stop is
+    idempotent/awaitable (60 s); MainActivity cancel cannot recreate an engine and
+    continue installation; OTA marker is bound to `lastModified`, SHA-256 cancels on
+    interrupt, and `running` clears after callbacks; BLE `StationWifiList` parses
+    JSON structurally (escaped SSID/quote/backslash and key-named SSID safe),
+    `SetupStatus.parse` skips key-name/nested false hits, stale scan callbacks after
+    a retry/stop are ignored, and `BleProvisioner.confirmJoined()` clears the overall
+    timeout after traffic confirms the join.
+  - docs: README gates 47–48, this section, `PIPELINE_RECON.md` state and `SOURCES.md`
+    provenance status updated to the current tree.
+- **Expected hardware proof on the next run**: `getenforce` → `Permissive`; early
+  log `/data/local/tmp/os-boot.log` contains `start ... ctx=u:r:adbd:s0`, a
+  `sh ... ctx=u:r:shell:s0` line, `RESULT: FLIP OK ... enforce=0`, `permissive ok
+  flips=<N>`, `boot_script=readable`, then `boot_script exit=0` or a live script;
+  `/data/local/tmp/os_probe.log` exists with `probe pid=... ctx=... enforce=...`
+  (if only this exists, init works and `os-boot` failed; if neither exists, init
+  did not parse/start the rc); phase 2 logs `Порт :8080 слушает`,
+  `AB_DAEMON=<positive pids>`, `PHASE2_DONE`, and
+  `OpenStation 2.0.3 установлен. Веб-пульт: http://<ip>:8080/#wizard`; the
+  diagnostic block (if anything fails) shows `OSBOOT_PID`, `DAEMON_PID`, three rc
+  files, probe/early logs, and init/AVC lines.
+- **Verification of this build (no hardware)**: NDK clang `-Os -static
+  -Wall -Wextra -Werror -s` exit 0; `dash -n` all four scripts exit 0;
+  `BleSelfTest` host JVM `OK`; `SetupResultText` 7 checks; `checks/phase2_apps.sh`
+  34 scenarios PASS + `Phase2Result: 20 checks passed` (`work/gate48-phase2.log`);
+  Gradle `BUILD SUCCESSFUL in 23s` (`work/gate48-build.log`); APK 99 287 537 B,
+  SHA-256 `8b94e44bf54ce79d87b15b958f060352e586799bf7aa16f321ca26e2cdfb687c`
+  (`Desktop\OpenStationInstaller-1.0.0-gate48.apk`); emulator-5556 selftest
+  **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate48-selftest.log`).
+  APK zip assets matched source (`os-boot` 697 824 B, `phase1.sh` 48 831 B,
+  `phase2.sh` 9 620 B).

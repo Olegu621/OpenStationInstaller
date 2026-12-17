@@ -3,6 +3,7 @@ package dev.openstation.installer;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
@@ -88,7 +89,7 @@ public final class AutoSetupActivity extends Activity {
      * unconditional clear here would null the newer downloader and let a third run start on
      * the same .part — two writers on one file.
      */
-    private static OtaDownloader newDownloader(OtaRepository repo) {
+    private static OtaDownloader newDownloader(OtaRepository repo, Context appContext) {
         AtomicReference<OtaDownloader> self = new AtomicReference<>();
         OtaDownloader.Listener forwarder = new OtaDownloader.Listener() {
             @Override
@@ -102,6 +103,9 @@ public final class AutoSetupActivity extends Activity {
             @Override
             public void onDone() {
                 clearDownloaderSlot(self.get());
+                // Release here, outside the Activity: onDestroy may run between the
+                // downloader clearing running and a UI callback being delivered.
+                KeepAliveService.release(appContext, KeepAliveService.OWNER_OTA);
                 OtaDownloader.Listener sink = downloadListener;
                 if (sink != null) {
                     sink.onDone();
@@ -111,6 +115,7 @@ public final class AutoSetupActivity extends Activity {
             @Override
             public void onError(Exception e) {
                 clearDownloaderSlot(self.get());
+                KeepAliveService.release(appContext, KeepAliveService.OWNER_OTA);
                 OtaDownloader.Listener sink = downloadListener;
                 if (sink != null) {
                     sink.onError(e);
@@ -276,7 +281,6 @@ public final class AutoSetupActivity extends Activity {
         @Override
         public void onDone() {
             ui.post(() -> {
-                KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_OTA);
                 releaseWakeLock();
                 if (dead()) {
                     return;
@@ -296,7 +300,6 @@ public final class AutoSetupActivity extends Activity {
         @Override
         public void onError(Exception e) {
             ui.post(() -> {
-                KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_OTA);
                 releaseWakeLock();
                 pendingStart = false;
                 if (dead()) {
@@ -933,7 +936,7 @@ public final class AutoSetupActivity extends Activity {
         downloadListener = downloadCallbacks;
         KeepAliveService.acquire(getApplicationContext(), KeepAliveService.OWNER_OTA);
         acquireWakeLock();
-        OtaDownloader downloader = newDownloader(repo);
+        OtaDownloader downloader = newDownloader(repo, getApplicationContext());
         synchronized (DOWNLOAD_LOCK) {
             sharedDownloader = downloader;
         }
@@ -1130,6 +1133,9 @@ public final class AutoSetupActivity extends Activity {
     }
 
     private void doCancel() {
+        // Clear the continuation first: a completed download may already have left the
+        // slot while its onDone UI callback is still queued.
+        pendingStart = false;
         SetupOrchestrator current = orchestrator;
         if (current != null && current.isRunning()) {
             cancelButton.setEnabled(false);

@@ -34,7 +34,7 @@ run_case() (
         [ ! -f "$state/$1" ] || unexpected "repeated $1"
         : > "$state/$1"
     }
-    sleep() { :; }
+    sleep() { printf '%s\n' "$*" >> "$state/sleeps"; }
     rm() {
         [ "$*" = "-f $state/OpenStationIME.apk $state/OpenStationLauncher.apk" ] &&
             [ -f "$state/installed-OpenStationLauncher.apk" ] || unexpected "rm $*"
@@ -52,7 +52,7 @@ run_case() (
         if [ "$scenario" = daemon_late ]; then
             tries=0
             [ -f "$state/pid_tries" ] && tries=$(wc -l < "$state/pid_tries")
-            if [ "$tries" -lt 3 ]; then
+            if [ "$tries" -lt 200 ]; then
                 printf 'x\n' >> "$state/pid_tries"
                 return 1
             fi
@@ -216,6 +216,17 @@ check() {
         exit 1
     fi
     printf 'PASS %s\n' "$1"
+    if [ "$1" = daemon_never ] || [ "$1" = daemon_late ]; then
+        twos=$(command grep -cx 2 "$state/sleeps" 2>/dev/null || true)
+        if [ "$1" = daemon_never ] && [ "$twos" != 209 ]; then
+            printf 'FAIL %s: sleep 2 count %s != 209\n' "$1" "$twos"
+            exit 1
+        fi
+        if [ "$1" = daemon_late ] && [ "$twos" != 200 ]; then
+            printf 'FAIL %s: sleep 2 count %s != 200\n' "$1" "$twos"
+            exit 1
+        fi
+    fi
 }
 
 check normal 0 'Порт :8080 слушает'
@@ -251,7 +262,7 @@ check vanished 1 'При завершении не найден пакет'
 check daemon_gone 1 'При завершении openstationd'
 check daemon_late 0 PHASE2_DONE
 check daemon_never 1 'openstationd не запущен'
-check remote_only 0 '[WARN]'
+check remote_only 1 'не слушает'
 
 # Pass the script's real output across the shell/Java boundary, not a second mock.
 javac -proc:none -encoding UTF-8 -d "$box" \

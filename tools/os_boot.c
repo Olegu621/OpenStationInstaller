@@ -36,8 +36,16 @@
 #define KILL_GRACE_S 2
 
 static volatile sig_atomic_t g_stop = 0;
-static volatile pid_t g_child_pid = -1;
+static volatile sig_atomic_t g_child_pid = -1;
 static int g_log_fd = -1;
+
+static long long now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
 
 static void log_write_all(int fd, const char *buf, size_t len) {
     while (len > 0) {
@@ -73,13 +81,19 @@ static void log_printf(const char *fmt, ...) {
 }
 
 static int open_log_file(const char *path, int flags) {
-    int fd = open(path, flags | O_CLOEXEC | O_NOFOLLOW,
+    int fd;
+    do {
+        fd = open(path, flags | O_CLOEXEC | O_NOFOLLOW,
                   S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) {
         return -1;
     }
     if (fd <= STDERR_FILENO) {
-        int high = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        int high;
+        do {
+            high = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        } while (high < 0 && errno == EINTR);
         close(fd);
         return high;
     }
@@ -90,7 +104,7 @@ static void on_stop_signal(int sig) {
     (void)sig;
     int saved_errno = errno;
     g_stop = 1;
-    pid_t child = g_child_pid;
+    pid_t child = (pid_t)g_child_pid;
     if (child > 0) {
         kill(-child, SIGTERM);
         kill(child, SIGTERM);
@@ -126,7 +140,10 @@ static void selinux_state(char *out, size_t out_size) {
         return;
     }
     char c = '\0';
-    ssize_t n = read(fd, &c, 1);
+    ssize_t n;
+    do {
+        n = read(fd, &c, 1);
+    } while (n < 0 && errno == EINTR);
     close(fd);
     if (n == 1) {
         if (c == '0') {
@@ -143,7 +160,10 @@ static int is_permissive(void) {
         return 0;
     }
     char c = '\0';
-    ssize_t n = read(fd, &c, 1);
+    ssize_t n;
+    do {
+        n = read(fd, &c, 1);
+    } while (n < 0 && errno == EINTR);
     close(fd);
     return (n == 1 && c == '0') ? 1 : 0;
 }
@@ -158,7 +178,10 @@ static void self_context(char *out, size_t out_size) {
         return;
     }
     char buf[128];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    ssize_t n;
+    do {
+        n = read(fd, buf, sizeof(buf) - 1);
+    } while (n < 0 && errno == EINTR);
     close(fd);
     if (n > 0) {
         buf[n] = '\0';
@@ -207,6 +230,7 @@ static void run_permissive(const char *mode, const char *arg1, const char *arg2,
         return;
     }
     if (pid == 0) {
+        setpgid(0, 0);
         reset_child_signals();
         restore_stop_signals(&old_mask);
         int devnull = open("/dev/null", O_RDONLY);
@@ -254,14 +278,16 @@ static void run_permissive(const char *mode, const char *arg1, const char *arg2,
     }
 
     g_child_pid = pid;
+    // Close the fork/exec race so kill(-pid, ...) always names the child's own group.
+    setpgid(pid, pid);
     restore_stop_signals(&old_mask);
     if (g_stop) {
         kill(-pid, SIGTERM);
         kill(pid, SIGTERM);
     }
 
-    time_t start = time(NULL);
-    time_t term_deadline = 0;
+    long long start_ms = now_ms();
+    long long term_deadline_ms = -1;
     int timed_out = 0;
     int status = 0;
     for (;;) {
@@ -274,35 +300,45 @@ static void run_permissive(const char *mode, const char *arg1, const char *arg2,
             g_child_pid = -1;
             return;
         }
-        time_t now = time(NULL);
-        if (!timed_out && now - start >= PERMISSIVE_TIMEOUT_S) {
+        long long now = now_ms();
+        if (!timed_out && now - start_ms >= (long long)PERMISSIVE_TIMEOUT_S * 1000LL) {
             timed_out = 1;
             log_printf("[os-boot] permissive mode=%s timed out after %ds\n",
                        mode, PERMISSIVE_TIMEOUT_S);
             kill(-pid, SIGTERM);
             kill(pid, SIGTERM);
-            term_deadline = now + KILL_GRACE_S;
+            term_deadline_ms = now + (long long)KILL_GRACE_S * 1000LL;
         }
-        if (g_stop && term_deadline == 0) {
+        if (g_stop && term_deadline_ms < 0) {
             kill(-pid, SIGTERM);
             kill(pid, SIGTERM);
-            term_deadline = now + KILL_GRACE_S;
+            term_deadline_ms = now + (long long)KILL_GRACE_S * 1000LL;
         }
-        if (term_deadline != 0 && now >= term_deadline) {
+        if (term_deadline_ms >= 0 && now >= term_deadline_ms) {
             log_printf("[os-boot] permissive mode=%s still alive after SIGTERM; SIGKILL\n", mode);
             kill(-pid, SIGKILL);
             kill(pid, SIGKILL);
-            pid_t r2;
-            do {
-                r2 = waitpid(pid, &status, 0);
-            } while (r2 < 0 && errno == EINTR);
-            if (r2 < 0) {
-                log_printf("[os-boot] waitpid after SIGKILL failed errno=%d mode=%s\n",
-                           errno, mode);
-                g_child_pid = -1;
-                return;
+            long long reap_deadline = now_ms() + (long long)KILL_GRACE_S * 1000LL;
+            for (;;) {
+                pid_t r2 = waitpid(pid, &status, WNOHANG);
+                if (r2 == pid) {
+                    g_child_pid = -1;
+                    log_permissive_status(mode, status, timed_out);
+                    return;
+                }
+                if (r2 < 0 && errno != EINTR) {
+                    log_printf("[os-boot] waitpid after SIGKILL failed errno=%d mode=%s\n",
+                               errno, mode);
+                    g_child_pid = -1;
+                    return;
+                }
+                if (now_ms() >= reap_deadline) {
+                    log_printf("[os-boot] permissive mode=%s reap timeout after SIGKILL\n", mode);
+                    g_child_pid = -1;
+                    return;
+                }
+                usleep(50000);
             }
-            break;
         }
         usleep(100000);
     }
@@ -312,7 +348,12 @@ static void run_permissive(const char *mode, const char *arg1, const char *arg2,
 
 static int ensure_permissive(int *out_flips) {
     int flips = 0;
-    for (int attempt = 0; attempt < 24 && !g_stop; attempt++) {
+    long long begin_ms = now_ms();
+    // Keep the whole retry chain bounded: without this cap, 24 wedged attempts at
+    // 12 s each plus sleeps could outlast phase 2's daemon wait.
+    const long long budget_ms = 150000LL;
+    for (int attempt = 0; attempt < 24 && !g_stop
+            && now_ms() - begin_ms < budget_ms; attempt++) {
         if (is_permissive()) {
             *out_flips = flips;
             return 1;
@@ -336,6 +377,10 @@ static int ensure_permissive(int *out_flips) {
         sleep(2);
     }
     *out_flips = flips;
+    if (!g_stop && !is_permissive()) {
+        log_printf("[os-boot] permissive budget exhausted after %lld ms\n",
+                   now_ms() - begin_ms);
+    }
     return is_permissive();
 }
 
@@ -359,9 +404,11 @@ static void write_log_header(int log_fd, int mali_waits, int flips, int perm_ok)
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--check") == 0) {
         const char msg[] = "os-boot-check ok\n";
-        ssize_t ignored = write(STDOUT_FILENO, msg, sizeof(msg) - 1);
-        (void)ignored;
-        return 0;
+        ssize_t w;
+        do {
+            w = write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+        } while (w < 0 && errno == EINTR);
+        return w == (ssize_t)(sizeof(msg) - 1) ? 0 : 1;
     }
 
     struct sigaction sa;
@@ -419,6 +466,12 @@ int main(int argc, char **argv) {
     if (log_fd < 0) {
         log_printf("[os-boot] open %s failed errno=%d\n", BOOT_LOG, errno);
     }
+    if (g_stop) {
+        if (log_fd >= 0) {
+            close(log_fd);
+        }
+        return 0;
+    }
 
     sigset_t old_mask;
     block_stop_signals(&old_mask);
@@ -435,7 +488,6 @@ int main(int argc, char **argv) {
     if (pid == 0) {
         reset_child_signals();
         restore_stop_signals(&old_mask);
-        setpgid(0, 0);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
@@ -473,13 +525,48 @@ int main(int argc, char **argv) {
     }
 
     int status = 0;
-    pid_t r;
-    do {
-        r = waitpid(pid, &status, 0);
-    } while (r < 0 && errno == EINTR);
+    long long kill_deadline_ms = -1;
+    int reaped = 0;
+    for (;;) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+            reaped = 1;
+            break;
+        }
+        if (r < 0 && errno != EINTR) {
+            g_child_pid = -1;
+            log_printf("[os-boot] waitpid boot script failed errno=%d\n", errno);
+            return 1;
+        }
+        long long now = now_ms();
+        if (g_stop && kill_deadline_ms < 0) {
+            kill(pid, SIGTERM);
+            kill_deadline_ms = now + (long long)KILL_GRACE_S * 1000LL;
+        }
+        if (kill_deadline_ms >= 0 && now >= kill_deadline_ms) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            long long reap_deadline = now_ms() + (long long)KILL_GRACE_S * 1000LL;
+            for (;;) {
+                pid_t r2 = waitpid(pid, &status, WNOHANG);
+                if (r2 == pid) {
+                    reaped = 1;
+                    break;
+                }
+                if ((r2 < 0 && errno != EINTR) || now_ms() >= reap_deadline) {
+                    log_printf("[os-boot] boot_script reap timeout after SIGKILL\n");
+                    g_child_pid = -1;
+                    return 0;
+                }
+                usleep(50000);
+            }
+            break;
+        }
+        usleep(100000);
+    }
     g_child_pid = -1;
-    if (r < 0) {
-        log_printf("[os-boot] waitpid boot script failed errno=%d\n", errno);
+    if (!reaped) {
+        log_printf("[os-boot] boot_script was not reaped\n");
         return 1;
     }
     if (WIFEXITED(status)) {

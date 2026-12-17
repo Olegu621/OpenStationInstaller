@@ -333,15 +333,19 @@ public final class MainActivity extends Activity {
         status("Установка…", Ui.WARN);
         io.execute(() -> {
             try {
+                InstallerEngine eng = engine();
                 InstallerEngine.Station station = foundStation;
                 if (station == null || (!ip.isEmpty() && !station.ip.equals(ip))) {
-                    station = engine().discover(ip);
+                    station = eng.discover(ip);
                     foundStation = station;
+                }
+                if (eng.isCancelled()) {
+                    throw new Exception("Отменено");
                 }
                 final String stationIp = station.ip;
                 ipInput.post(() -> ipInput.setText(stationIp));
                 log("=== Установка OpenStation на " + stationIp + " ===");
-                engine().install(station, (percent, stage) -> ui.post(() -> {
+                eng.install(station, (percent, stage) -> ui.post(() -> {
                     progressBar.setProgress(percent);
                     status(stage + " · " + percent + "%", Ui.WARN);
                 }));
@@ -360,8 +364,24 @@ public final class MainActivity extends Activity {
         InstallerEngine eng = engine;
         if (eng != null) {
             eng.cancel();
+            // A cancelled engine is sticky; the next operation needs a fresh instance.
+            engine = null;
             log("Запрошена отмена…");
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        InstallerEngine eng = engine;
+        if (eng != null) {
+            eng.cancel();
+            engine = null;
+        }
+        io.shutdownNow();
+        if (running.getAndSet(false)) {
+            KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_MANUAL);
+        }
+        super.onDestroy();
     }
 
     private boolean begin() {

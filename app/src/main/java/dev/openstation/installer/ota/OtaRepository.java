@@ -134,7 +134,7 @@ public final class OtaRepository {
         if (!marker.isFile()) {
             return false;
         }
-        return markerMatches(readSmall(marker), size);
+        return markerMatches(readSmall(marker), size, f.lastModified());
     }
 
     /**
@@ -411,8 +411,9 @@ public final class OtaRepository {
 
     private void writeMarker(long size, String sha) throws IOException {
         File tmp = verifiedTmpFile();
+        long lastModified = file().lastModified();
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(("size=" + size + "\nsha256=" + sha + "\n")
+            out.write(("size=" + size + "\nsha256=" + sha + "\nlastModified=" + lastModified + "\n")
                     .getBytes(StandardCharsets.UTF_8));
             out.flush();
             out.getFD().sync();
@@ -420,11 +421,12 @@ public final class OtaRepository {
         moveReplacing(tmp, verifiedFile());
     }
 
-    private static boolean markerMatches(String text, long size) {
+    private static boolean markerMatches(String text, long size, long lastModified) {
         if (text == null) {
             return false;
         }
         Long markerSize = null;
+        Long markerModified = null;
         String markerSha = null;
         for (String raw : text.split("\n")) {
             String line = raw.trim();
@@ -436,9 +438,17 @@ public final class OtaRepository {
                 }
             } else if (line.startsWith("sha256=")) {
                 markerSha = line.substring("sha256=".length()).trim();
+            } else if (line.startsWith("lastModified=")) {
+                try {
+                    markerModified = Long.parseLong(
+                            line.substring("lastModified=".length()).trim());
+                } catch (NumberFormatException e) {
+                    return false;
+                }
             }
         }
         return markerSize != null && markerSize == size
+                && markerModified != null && markerModified == lastModified
                 && EXPECTED_SHA256.equalsIgnoreCase(markerSha);
     }
 
@@ -487,6 +497,9 @@ public final class OtaRepository {
         try (InputStream in = new FileInputStream(f)) {
             int n;
             while ((n = in.read(buf)) > 0) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IOException("Проверка SHA-256 отменена");
+                }
                 digest.update(buf, 0, n);
             }
         }

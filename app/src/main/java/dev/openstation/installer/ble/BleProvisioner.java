@@ -241,6 +241,22 @@ public final class BleProvisioner {
         return running;
     }
 
+    /**
+     * Stops the post-join timers once the station is proven to be on our network by
+     * DNS/HTTP traffic, so a slow update cannot turn a joined station into a BLE failure.
+     */
+    public void confirmJoined() {
+        runOnMain(() -> {
+            if (!running || provisionedReported) {
+                return;
+            }
+            provisionedReported = true;
+            statusWifiPolling = false;
+            clearOverallTimeout();
+            log("Подключение подтверждено по трафику (DNS/HTTP)");
+        });
+    }
+
     /** Whether the last wifiList read listed our SSID; null when it was not read. */
     public Boolean stationSeesSsid() {
         return ssidVisible;
@@ -400,7 +416,8 @@ public final class BleProvisioner {
             @Override
             public void onScanResult(int callbackType, ScanResult result) {
                 main.post(() -> {
-                    if (gen == generation && running && stage == Stage.SCANNING) {
+                    if (gen == generation && scanCallback == this
+                            && running && stage == Stage.SCANNING) {
                         handleScanResult(result);
                     }
                 });
@@ -409,7 +426,8 @@ public final class BleProvisioner {
             @Override
             public void onScanFailed(int errorCode) {
                 main.post(() -> {
-                    if (gen == generation && running && stage == Stage.SCANNING) {
+                    if (gen == generation && scanCallback == this
+                            && running && stage == Stage.SCANNING) {
                         fail("BLE scan failed: " + scanErrorName(errorCode)
                                 + " (" + errorCode + ")", null);
                     }
@@ -1579,6 +1597,9 @@ public final class BleProvisioner {
                 + (sinceAck >= 0L ? ", +" + sinceAck + " ms после записи" : "")
                 + (sincePrevious >= 0L ? ", +" + sincePrevious + " ms после предыдущего" : ""));
         listener.onStatus(code, name);
+        if (!running) {
+            return;
+        }
 
         if (SetupStatus.isTerminalSuccess(code)) {
             if (!provisionedReported) {

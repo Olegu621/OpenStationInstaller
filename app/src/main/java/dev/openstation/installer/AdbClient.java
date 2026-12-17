@@ -10,14 +10,19 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -95,6 +100,14 @@ final class AdbClient implements Closeable {
     }
 
     private static volatile boolean debug;
+    private static final int WRITE_TIMEOUT_MS = 90_000;
+    private static final Set<AdbClient> ACTIVE = ConcurrentHashMap.newKeySet();
+    private static final ScheduledExecutorService WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "adb-write-watchdog");
+                t.setDaemon(true);
+                return t;
+            });
     private final Socket socket;
     private final DataInputStream in;
     private final OutputStream out;
@@ -116,6 +129,14 @@ final class AdbClient implements Closeable {
         this.out = socket.getOutputStream();
         this.reader = new Thread(this::readLoop, "adb-reader");
         this.reader.setDaemon(true);
+        ACTIVE.add(this);
+    }
+
+    /** Closes every live client; a cancelled install must not stay blocked in a socket read. */
+    static void closeActive() {
+        for (AdbClient client : ACTIVE) {
+            client.close();
+        }
     }
 
     static void setDebug(boolean enabled) {
@@ -137,31 +158,45 @@ final class AdbClient implements Closeable {
                              int connectTimeoutMs, int authTimeoutMs)
             throws IOException, Exception {
         Socket s = new Socket();
+        AdbClient client = null;
         try {
             s.connect(new InetSocketAddress(host, port), connectTimeoutMs);
             s.setTcpNoDelay(true);
             s.setKeepAlive(true);
             s.setSoTimeout(authTimeoutMs); // time allowed for the key prompt on the station
-            AdbClient client = new AdbClient(s, crypto, log);
-            client.handshake();
+            client = new AdbClient(s, crypto, log);
+            client.handshake(System.currentTimeMillis() + Math.max(1, authTimeoutMs));
             s.setSoTimeout(0);
             client.reader.start();
             return client;
         } catch (Exception e) {
-            try {
-                s.close();
-            } catch (IOException ignored) {
+            if (client != null) {
+                client.close();
+            } else {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
             }
             throw e;
         }
     }
 
-    private void handshake() throws IOException, Exception {
+    private Packet readHandshakePacket(long deadlineMs) throws IOException {
+        long remaining = deadlineMs - System.currentTimeMillis();
+        if (remaining <= 0) {
+            throw new SocketTimeoutException("ADB: таймаут рукопожатия");
+        }
+        socket.setSoTimeout((int) Math.min(remaining, Integer.MAX_VALUE));
+        return readPacket();
+    }
+
+    private void handshake(long deadlineMs) throws IOException, Exception {
         sendPacket(A_CNXN, A_VERSION, maxPayload,
                 "host::features=shell_v2".getBytes(StandardCharsets.UTF_8));
         int tokens = 0;
         while (true) {
-            Packet p = readPacket();
+            Packet p = readHandshakePacket(deadlineMs);
             if (p.command == A_CNXN) {
                 if (p.arg1 > 0) {
                     maxPayload = Math.min(maxPayload, p.arg1);
@@ -340,9 +375,20 @@ final class AdbClient implements Closeable {
         putInt(packet, 16, crc32(data));
         putInt(packet, 20, command ^ 0xffffffff);
         System.arraycopy(data, 0, packet, 24, data.length);
-        synchronized (writeLock) {
-            out.write(packet);
-            out.flush();
+        ScheduledFuture<?> guard = WATCHDOG.schedule(() -> {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Socket already closed by close().
+            }
+        }, WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        try {
+            synchronized (writeLock) {
+                out.write(packet);
+                out.flush();
+            }
+        } finally {
+            guard.cancel(false);
         }
     }
 
@@ -464,11 +510,17 @@ final class AdbClient implements Closeable {
             // DATA loop, replying OKAY/FAIL only after DONE. Waiting here
             // deadlocks (the file is created, but no status ever arrives).
 
-            int chunkSize = Math.min(64 * 1024, Math.max(4096, maxPayload - 8));
+            int chunkSize = Math.min(64 * 1024, maxPayload - 8);
+            if (chunkSize < 1) {
+                throw new IOException("ADB: недопустимый размер пакета maxPayload=" + maxPayload);
+            }
             byte[] buffer = new byte[chunkSize];
             long done = 0;
             int n;
             while ((n = in.read(buffer)) > 0) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IOException("Отменено");
+                }
                 ByteArrayOutputStream msg = new ByteArrayOutputStream(8 + n);
                 writeAscii(msg, "DATA");
                 writeInt(msg, n);
@@ -478,6 +530,13 @@ final class AdbClient implements Closeable {
                 if (progress != null) {
                     progress.progress(done, total);
                 }
+            }
+            if (done != total) {
+                throw new IOException("ADB: передано " + done + " из " + total
+                        + " байт — файл не отправлен");
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IOException("Отменено");
             }
             ByteArrayOutputStream doneMsg = new ByteArrayOutputStream(8);
             writeAscii(doneMsg, "DONE");
@@ -735,10 +794,13 @@ final class AdbClient implements Closeable {
 
     @Override
     public void close() {
+        ACTIVE.remove(this);
         if (!closed.compareAndSet(false, true)) {
             return;
         }
         for (Channel ch : new ArrayList<>(channels.values())) {
+            ch.remoteClosed = true;
+            ch.opened.countDown();
             ch.closedLatch.countDown();
         }
         channels.clear();

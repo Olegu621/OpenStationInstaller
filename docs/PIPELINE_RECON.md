@@ -1,6 +1,6 @@
 # Station Max pipeline — recon ledger
 
-Status: wave 1 (32 read-only agents) in progress. This file is the lead's evidence ledger; nothing here is a promise that a step works on a given board revision.
+Status: current through gate 48 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
 
 ## Target outcome
 
@@ -80,13 +80,13 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 | Stage | Component | Evidence / blocker |
 |---|---|---|
 | 1. Hotspot | `HotspotController` (TetheringManager + SoftApConfiguration; Shizuku/root path) | AliceBridge `TetheringShell`; Android API feasibility agent |
-| 2. Station joins Wi-Fi | `BleProvisioner` emulating "Дом с Алисой" | **Open**: protocol/GATT unknown; station-side APK analysis in progress |
+| 2. Station joins Wi-Fi | `BleProvisioner` emulating "Дом с Алисой" | Implemented and hardware-validated (runs 06:37/07:49/10:23: 101 NETWORK_CONNECT_OK / 104 / 109); protocol in the BLE section below |
 | 3. DNS + HTTPS | `LocalDnsServer` + `QuasarServer` with cert assets | eQuasar server map agents; DHCP DNS control is the key phone constraint |
 | 4. Offer 0921 | `OtaProvider` serving official ZIP | Official URL + hash known; 884 MB cannot be bundled in APK — download/cache or user-supplied file needed |
 | 5. ADB activation | `AdbActivator`: wait for TCP 5555, probe uid | Quasar config fields documented; raw ADB client exists |
-| 6. Root | `RootInstaller`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; hardware check pending |
-| 7. Persistence | `/odm/etc/init/openstation.rc` → `openstation_boot` (`/odm/bin/os-boot`) → `os_boot.sh` / `rc_block.sh` + ADB guard; separate `openstation_adb.rc` restarts adbd, `openstation_probe.rc` is the init probe | Gate 32 moved persistence to `/odm`; gates 46–47 add the early log/shell-domain permissive and split rc actions + probe (hardware proof pending `openstationd`) |
-| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49); `AB_DAEMON`/`PHASE2_DONE` proof pending gate 46 hardware run |
+| 6. Root | `RootInstaller`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; root/permissive proven on hardware in phase 1 (runs 05:22/06:33/10:14); cold-boot permissive via `/odm` pending |
+| 7. Persistence | `/odm/etc/init/openstation.rc` → `openstation_boot` (`/odm/bin/os-boot`) → `os_boot.sh` / `rc_block.sh` + ADB guard; separate `openstation_adb.rc` restarts adbd, `openstation_probe.rc` is the init probe | Gate 32 moved persistence to `/odm`; gates 46–48 add the early log/shell-domain permissive, split rc actions, init probe, monotonic deadlines and 150 s permissive budget (hardware proof pending a gate-48 run) |
+| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49, 10:23); phase 2 now waits 7 min and requires `:8080`; `AB_DAEMON`/`PHASE2_DONE` proof pending a gate-48 hardware run |
 
 ## BLE provisioning protocol — VERIFIED (2026-12-13)
 

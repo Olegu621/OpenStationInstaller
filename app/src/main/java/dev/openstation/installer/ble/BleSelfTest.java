@@ -336,6 +336,23 @@ public final class BleSelfTest {
         check(!StationWifiList.preferHashPath(false, Boolean.TRUE),
                 "preferHashPath(false,…) must use the typed record");
         check(!StationWifiList.preferHashPath(false, null), "preferHashPath(false,null)");
+
+        // Gson escapes apostrophes/quotes/backslashes inside values; structural parsing must
+        // still match them, and a key-named SSID must not match the key itself.
+        byte[] escaped = ("[{\"ssid\":\"Bob's Wi-Fi\",\"signal\":-50,\"secure\":true},"
+                + "{\"ssid\":\"a\\\"b\\\\c\",\"signal\":-60,\"secure\":false}]")
+                .getBytes(StandardCharsets.UTF_8);
+        check(StationWifiList.mentions(escaped, "Bob's Wi-Fi"), "escaped apostrophe SSID");
+        check(Boolean.TRUE.equals(StationWifiList.secure(escaped, "Bob's Wi-Fi")),
+                "escaped apostrophe secure flag");
+        check(StationWifiList.mentions(escaped, "a\"b\\c"), "escaped quote/backslash SSID");
+        check(Boolean.FALSE.equals(StationWifiList.secure(escaped, "a\"b\\c")),
+                "escaped quote/backslash secure flag");
+        byte[] batch = "[{\"ssid\":\"OpenStation\",\"secure\":true}]".getBytes(StandardCharsets.UTF_8);
+        check(!StationWifiList.mentions(batch, "ssid"), "SSID named like the JSON key");
+        check(!StationWifiList.mentions(batch, "secure"), "SSID named like the JSON key");
+        check(!StationWifiList.mentions("[{\"ssid\":\"OpenSta".getBytes(StandardCharsets.UTF_8),
+                "OpenSta"), "incomplete JSON entry must not match");
     }
 
     private static void testStatus() {
@@ -349,6 +366,12 @@ public final class BleSelfTest {
         check(SetupStatus.parse("{\"status\":}") == -1, "parse missing value");
         check(SetupStatus.parse("{\"status\":\"101\"}") == -1, "parse quoted value");
         check(SetupStatus.parse("garbage") == -1, "parse garbage");
+        check(SetupStatus.parse("{\"msg\":\"status\",\"status\":101}") == 101,
+                "value equal to the key name must be skipped");
+        check(SetupStatus.parse("{\"error\":{\"status\":3},\"status\":101}") == 101,
+                "nested status must not shadow the top-level one");
+        check(SetupStatus.parse("{\"status\":101abc}") == -1, "trailing garbage");
+        check(SetupStatus.parse("{\"status\":101.5}") == -1, "fractional value");
 
         check("NETWORK_CONNECT_OK".equals(SetupStatus.name(101)), "name 101");
         check("OK".equals(SetupStatus.name(109)), "name 109");

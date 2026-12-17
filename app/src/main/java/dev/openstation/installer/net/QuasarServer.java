@@ -64,8 +64,9 @@ import javax.net.ssl.SSLSocketFactory;
  * checks updates over HTTP). Serves the OTA update descriptor, the ADB-enabling
  * {@code get_sync_info} config, and the OTA ZIP itself from {@link OtaRepository}.</p>
  *
- * <p>Paths outside the install-specific endpoints are answered locally with 403;
- * nothing is proxied to the real backend.</p>
+ * <p>Paths outside the install-specific endpoints are mostly answered locally
+ * (telemetry locally, unknown quasar paths via a short TLS proxy to the real backend with a
+ * local JSON fallback); S3/updater paths are refused.</p>
  */
 public final class QuasarServer implements AutoCloseable {
 
@@ -290,7 +291,7 @@ public final class QuasarServer implements AutoCloseable {
             }
             method = request.method;
             logPath = safeLogPath(request.path);
-            Reply reply = tls ? serveSecure(request, in, out) : servePlain(request, in, out);
+            Reply reply = tls ? serveSecure(request, in, out, false) : servePlain(request, in, out);
             status = reply.status;
             bytes = reply.bytes;
             out.flush();
@@ -358,7 +359,9 @@ public final class QuasarServer implements AutoCloseable {
             String lower = message.toLowerCase(Locale.ROOT);
             if (lower.contains("unknown_ca") || lower.contains("unknown ca")
                     || lower.contains("certificate_unknown") || lower.contains("certificate unknown")
-                    || lower.contains("bad_certificate") || lower.contains("bad certificate")) {
+                    || lower.contains("bad_certificate") || lower.contains("bad certificate")
+                    || lower.contains("certificate_expired") || lower.contains("expired")
+                    || lower.contains("not yet valid") || lower.contains("notyetvalid")) {
                 return true;
             }
         }
@@ -407,10 +410,15 @@ public final class QuasarServer implements AutoCloseable {
 
     // ------------------------------------------------------------------ HTTPS
 
-    private Reply serveSecure(Request request, InputStream in, OutputStream out)
+    private Reply serveSecure(Request request, InputStream in, OutputStream out,
+                              boolean allowLocalPlainHost)
             throws IOException {
         String host = hostOf(request);
         String lowerPath = request.path.toLowerCase(Locale.ROOT);
+        String localIp = endpoints.localIp;
+        boolean localPlainHost = allowLocalPlainHost
+                && ("127.0.0.1".equals(host) || "localhost".equals(host)
+                    || (localIp != null && !localIp.isEmpty() && localIp.equals(host)));
 
         if (HOST_UPDATER.equals(host)) {
             drainBody(request, in);
@@ -423,7 +431,8 @@ public final class QuasarServer implements AutoCloseable {
             return servePassport(host, request, in, out);
         }
         if (HOST_S3.equals(host) || HOST_CDN_OTA.equals(host)
-                || host.endsWith(".svc.cdn.yandex.net") || !isQuasarHost(host)) {
+                || host.endsWith(".svc.cdn.yandex.net")
+                || (!isQuasarHost(host) && !localPlainHost)) {
             drainBody(request, in);
             return sendJson(out, request, 403, FORBIDDEN_JSON);
         }
@@ -758,7 +767,7 @@ public final class QuasarServer implements AutoCloseable {
      */
     private Reply servePlain(Request request, InputStream in, OutputStream out)
             throws IOException {
-        return serveSecure(request, in, out);
+        return serveSecure(request, in, out, true);
     }
 
     // ------------------------------------------------------------------ backend passthrough
@@ -990,6 +999,7 @@ public final class QuasarServer implements AutoCloseable {
             socket.setSoTimeout(UPSTREAM_READ_TIMEOUT_MS);
             SSLParameters params = socket.getSSLParameters();
             params.setServerNames(Collections.singletonList(new SNIHostName(host)));
+            params.setEndpointIdentificationAlgorithm("HTTPS");
             socket.setSSLParameters(params);
             socket.startHandshake();
 
@@ -1001,6 +1011,7 @@ public final class QuasarServer implements AutoCloseable {
                 if ("host".equals(name) || "connection".equals(name)
                         || "content-length".equals(name)
                         || "transfer-encoding".equals(name)
+                        || "authorization".equals(name) || "cookie".equals(name)
                         || (tvSettings && "accept-encoding".equals(name))) {
                     continue;
                 }
@@ -1132,7 +1143,7 @@ public final class QuasarServer implements AutoCloseable {
             } catch (NumberFormatException e) {
                 return null;
             }
-            if (size < 0 || body.size() + size > limit) {
+            if (size < 0 || (long) body.size() + size > limit) {
                 return null;
             }
             if (size == 0) {
@@ -1276,10 +1287,10 @@ public final class QuasarServer implements AutoCloseable {
             long end;
             if (first.isEmpty()) {
                 long suffix = Long.parseLong(second);
-                if (suffix <= 0) {
+                if (suffix < 0) {
                     return null;
                 }
-                if (total == 0) {
+                if (suffix == 0 || total == 0) {
                     return new long[]{-1};
                 }
                 start = Math.max(0, total - suffix);
@@ -1612,6 +1623,9 @@ public final class QuasarServer implements AutoCloseable {
                     new String(chainPem, StandardCharsets.US_ASCII));
             if (chain.isEmpty()) {
                 throw new IllegalStateException("quasar/fullchain.pem contains no certificates");
+            }
+            for (X509Certificate cert : chain) {
+                cert.checkValidity();
             }
             X509Certificate leaf = chain.get(0);
             PrivateKey privateKey = parsePrivateKey(

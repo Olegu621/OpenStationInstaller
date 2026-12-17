@@ -181,13 +181,10 @@ say "Проверка openstationd"
 # can still take minutes, while phase 2 reaches this check within the first
 # minute of boot (run 06:37 checked for only 30 s and failed with the daemon
 # still starting).
-say "Ожидание openstationd (до 4 минут после перезагрузки)"
-wait_for 120 2 daemon_running || fail "openstationd не запущен"
-if wait_for 60 1 panel_listening; then
-    say "Порт :8080 слушает"
-else
-    say "[WARN] Не удалось подтвердить прослушивание порта :8080"
-fi
+say "Ожидание openstationd (до 7 минут после перезагрузки)"
+wait_for 210 2 daemon_running || fail "openstationd не запущен"
+wait_for 60 1 panel_listening || fail "openstationd не слушает порт :8080"
+say "Порт :8080 слушает"
 
 # Return a fresh snapshot in the same shell response, after the first launch.
 same_user

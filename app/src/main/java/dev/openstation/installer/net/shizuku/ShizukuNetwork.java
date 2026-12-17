@@ -168,6 +168,8 @@ public final class ShizukuNetwork {
     private volatile int notReadyCount;
     private long physicalLostAt;
     private final AtomicBoolean monitorFailure = new AtomicBoolean();
+    private final AtomicBoolean stopQueued = new AtomicBoolean();
+    private final CountDownLatch stopDone = new CountDownLatch(1);
 
     // Owned by the single lifecycle thread; socks and packets are also read by the monitor.
     private volatile HotspotSocks socks;
@@ -224,6 +226,10 @@ public final class ShizukuNetwork {
      */
     public void start(String ssid, String password) {
         synchronized (this) {
+            if (stopQueued.get() || stopRequested) {
+                postLog("Сеть Shizuku уже остановлена");
+                return;
+            }
             if (starting || running) {
                 postLog("Сеть Shizuku уже запущена или запускается");
                 return;
@@ -278,7 +284,24 @@ public final class ShizukuNetwork {
      */
     public void stop() {
         stopRequested = true;
-        lifecycle.execute(this::stopInternal);
+        if (stopQueued.compareAndSet(false, true)) {
+            lifecycle.execute(() -> {
+                try {
+                    stopInternal();
+                } finally {
+                    stopDone.countDown();
+                    lifecycle.shutdown();
+                }
+            });
+        }
+    }
+
+    /**
+     * Waits for the teardown queued by {@link #stop()} so a retry cannot create a new
+     * TProxy/config/hotspot while the previous instance is still stopping it.
+     */
+    public boolean awaitStopped(long timeout, TimeUnit unit) throws InterruptedException {
+        return stopDone.await(timeout, unit);
     }
 
     public boolean isRunning() {
@@ -418,11 +441,17 @@ public final class ShizukuNetwork {
 
         connected = new CountDownLatch(1);
         bindError = "";
+        bound = true;
         new Handler(Looper.getMainLooper()).post(() -> {
+            if (stopRequested) {
+                bound = false;
+                connected.countDown();
+                return;
+            }
             try {
-                bound = true;
                 Shizuku.bindUserService(args, connection);
             } catch (Throwable t) {
+                bound = false;
                 bindError = t.getClass().getSimpleName() + ": " + t.getMessage();
                 connected.countDown();
                 postLog("bindUserService не удался: " + bindError);
@@ -543,10 +572,28 @@ public final class ShizukuNetwork {
             if (parsed.optBoolean("ready", false)) {
                 notReadyCount = 0;
             } else if (++notReadyCount >= 3) {
-                failAndStop("Сеть Shizuku не готова: " + json, null);
+                failAndStop("Сеть Shizuku не готова: " + statusSummary(parsed), null);
             }
         } catch (Exception e) {
-            failAndStop("Не удалось разобрать статус Shizuku: " + json, e);
+            failAndStop("Не удалось разобрать статус Shizuku: " + statusSummarySafe(json), e);
+        }
+    }
+
+    /** Log-safe subset of the service status; never includes credentials or passphrases. */
+    private static String statusSummary(JSONObject s) {
+        return "ready=" + s.optBoolean("ready", false)
+                + " iface=" + s.optString("interface", "?")
+                + " addr=" + s.optString("address", "?")
+                + " upstream=" + s.optString("upstream", "?")
+                + " route_pending=" + s.optBoolean("route_pending", false)
+                + " error=" + s.optString("error", "");
+    }
+
+    private static String statusSummarySafe(String raw) {
+        try {
+            return statusSummary(new JSONObject(raw));
+        } catch (Exception ignored) {
+            return "malformed status";
         }
     }
 
@@ -634,6 +681,7 @@ public final class ShizukuNetwork {
         if (task != null) {
             task.cancel(false);
         }
+        monitor.shutdownNow();
         IShizukuNetwork service = remote;
         if (service != null) {
             try {

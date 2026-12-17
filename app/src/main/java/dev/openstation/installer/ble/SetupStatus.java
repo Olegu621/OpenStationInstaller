@@ -44,37 +44,83 @@ public final class SetupStatus {
         if (json == null) {
             return -1;
         }
-        int keyIndex = json.indexOf(STATUS_KEY);
-        if (keyIndex < 0) {
-            return -1;
-        }
-        int i = keyIndex + STATUS_KEY.length();
-        while (i < json.length() && Character.isWhitespace(json.charAt(i))) {
+        int from = 0;
+        while (true) {
+            int keyIndex = json.indexOf(STATUS_KEY, from);
+            if (keyIndex < 0) {
+                return -1;
+            }
+            from = keyIndex + STATUS_KEY.length();
+            if (!isTopLevelKey(json, keyIndex)) {
+                continue;
+            }
+            int i = from;
+            while (i < json.length() && Character.isWhitespace(json.charAt(i))) {
+                i++;
+            }
+            if (i >= json.length() || json.charAt(i) != ':') {
+                continue;
+            }
             i++;
+            while (i < json.length() && Character.isWhitespace(json.charAt(i))) {
+                i++;
+            }
+            int start = i;
+            if (i < json.length() && (json.charAt(i) == '-' || json.charAt(i) == '+')) {
+                i++;
+            }
+            int digitsStart = i;
+            while (i < json.length() && Character.isDigit(json.charAt(i))) {
+                i++;
+            }
+            if (i == digitsStart) {
+                continue;
+            }
+            int end = i;
+            while (end < json.length() && Character.isWhitespace(json.charAt(end))) {
+                end++;
+            }
+            if (end < json.length() && json.charAt(end) != ',' && json.charAt(end) != '}') {
+                continue;
+            }
+            try {
+                return Integer.parseInt(json.substring(start, i));
+            } catch (NumberFormatException e) {
+                return -1;
+            }
         }
-        if (i >= json.length() || json.charAt(i) != ':') {
-            return -1;
+    }
+
+    /** True when the key sits at brace depth 1 and follows '{' or ',' (not inside a value). */
+    private static boolean isTopLevelKey(String json, int keyIndex) {
+        int depth = 0;
+        boolean inString = false;
+        for (int i = 0; i < keyIndex; i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
         }
-        i++;
-        while (i < json.length() && Character.isWhitespace(json.charAt(i))) {
-            i++;
+        if (inString || depth != 1) {
+            return false;
         }
-        int start = i;
-        if (i < json.length() && (json.charAt(i) == '-' || json.charAt(i) == '+')) {
-            i++;
+        int prev = keyIndex - 1;
+        while (prev >= 0 && Character.isWhitespace(json.charAt(prev))) {
+            prev--;
         }
-        int digitsStart = i;
-        while (i < json.length() && Character.isDigit(json.charAt(i))) {
-            i++;
-        }
-        if (i == digitsStart) {
-            return -1;
-        }
-        try {
-            return Integer.parseInt(json.substring(start, i));
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+        return prev >= 0 && (json.charAt(prev) == '{' || json.charAt(prev) == ',');
     }
 
     /** Human-readable name of a status code, e.g. {@code NETWORK_CONNECT_OK}. */

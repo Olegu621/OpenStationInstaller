@@ -33,17 +33,21 @@ OpenStation 2.0.3, кит-набора Station Max, AliceBridge 1.0.21 и раз
   трафика на сам шлюз — остальной интернет станции проходит насквозь; IPv4 forwarding.
 - **DNS** (`net/LocalDnsServer`): UDP+TCP, хайджек `quasar.yandex.net`,
   `quasar.yandex.ru`, `scbh.yandex.net`, `updater.mobile.yandex.net`,
-  `quasar.s3.yandex.net` (A → IP точки доступа, AAAA → пусто), остальное —
-  в реальный upstream (интернет через телефон).
+  `quasar.s3.yandex.net`, `cdnragrcyui4owdlxwfs.svc.cdn.yandex.net`,
+  `oauth.yandex.ru`, `login.yandex.ru`, `mobileproxy.passport.yandex.net`
+  (A → IP точки доступа, AAAA → пусто), остальное — в реальный upstream (интернет
+  через телефон).
 - **Поддельный Quasar** (`net/QuasarServer`): TLS с сертификатом
   `quasar.yandex.net` из кит-набора (публичная цепочка Comodo, станция доверяет
   без патча CA), `/check_updates`, `/allow_update`, `/confirm_update`,
   `/get_sync_info` с включением ADB (`remoteActivation`, `network:true`,
   `com.yandex.tv.services.platform` `adbEnabled/developmentSettingsEnabled`),
-  раздача ZIP с Range/206. Плюс: `X-Start-Time` на `/generate_204` (станция ставит
+  раздача ZIP с Range/206; `/register` всегда отвечает `allvalid`, хосты
+  паспорта и телеметрия обслуживаются локально, неизвестные пути Quasar — TLS-прокси
+  на upstream с локальным JSON-fallback (S3 и updater не проксируются),
+  `/tv/api/v4/.../settings` переписывается (`adb_enabled=1` и др.). Плюс: `X-Start-Time` на `/generate_204` (станция ставит
   часы по этому эндпоинту), подавление апдейта для станции, уже стоящей на 0921 или
-  на другой платформе, 403 на все прочие пути (как в кит-гайде), PKCS12-хранилище
-  (на Android нет JKS).
+  на другой платформе, PKCS12-хранилище (на Android нет JKS).
 - **Прошивка** (`ota/OtaRepository`, `ota/OtaDownloader`): скачивание официального
   `5000000921.zip` (883 745 882 Б, SHA-256 `8bb2df2f…`) с докачкой, проверкой
   размера и SHA-256, маркер `.verified`; импорт через SAF.
@@ -772,15 +776,18 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   вынесен в отдельный `/odm/etc/init/openstation_adb.rc` (в `openstation.rc`
   остался только `service openstation_boot` + `start openstation_boot`);
   (2) добавлен независимый `/odm/etc/init/openstation_probe.rc` с сервисом
-  `/system/bin/sh /data/local/tmp/os_probe.sh` под `seclabel u:r:shell:s0`,
-  пишущий `/data/local/tmp/os_probe.log` — маркер отличит отказ init/rc от
+  `/system/bin/sh /data/local/openstation/os_probe.sh` под `seclabel u:r:shell:s0`
+  и `class late_start` (как `codex_max.rc` кита); скрипт root-owned 755 с меткой
+  `shell_data_file`, иначе shell-домен не прочитает его при Enforcing; пишет
+  `/data/local/tmp/os_probe.log` (chmod 644) — маркер отличит отказ init/rc от
   отказа `os-boot`; (3) `/odm/bin/os-boot` получил быстрый режим `--check`
   (`os-boot-check ok`), и `phase1.sh` проверяет его до `odm_remount_ro`;
-  (4) диагностика фазы 2 читает `init.svc.openstation_boot` (и старый
-  `init.svc.os-boot`), перечисляет и печатает `openstation.rc`,
-  `openstation_adb.rc`, `openstation_probe.rc`, `/data/local/tmp/os_probe.log`,
-  а также ищет причины в `logcat -b all` и `dmesg` (init/no such service/
-  `avc: denied`). `phase1.sh` перед reboot чистит и `/data/local/tmp/os_probe.log`.
+  (4) диагностика фазы 2 не читает `init.svc.*` (shell получает AVC-отказ
+  `init_svc_prop`), а печатает `ENF`, `BOOT`, `OSBOOT_PID=$(pidof os-boot)`,
+  `DAEMON_PID`, `ls -lZ` трёх rc-файлов, `/data/local/tmp/os_probe.log`,
+  `$DATA/os_probe.sh`, ранний/`os-boot.log`/`boot.log`, `ps` и причины в
+  `logcat -b all` и `dmesg` (init/no such service/`avc: denied`). `phase1.sh`
+  перед reboot чистит и `/data/local/tmp/os_probe.log`.
   Проверки: `boot/os-boot` 696 800 Б, SHA-256
   `a32f1f469f74520873f7964b81612cbd853c9af904379f1fdbd50f86d4018f02`;
   сборка `BUILD SUCCESSFUL in 28s` (`work/gate47-build.log`); самотест APK
@@ -789,29 +796,69 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   + `Phase2Result: 16 checks passed`; `SetupResultText` — 7 checks passed;
   `dash -n` phase1/phase2 — exit 0; APK 99 142 203 Б, SHA-256
   `19c063e908a77d9208247e624ccef3f25a64aa3314997547041795b4368fcbe5`,
-  копия — `OpenStationInstaller-1.0.0-gate47.apk`. Прогон gate 47 на железе
-  ожидает сброса станции; доказательство — `Permissive`, ранний лог или лог
-  пробы, `AB_DAEMON`, `PHASE2_DONE` и порт `:8080`.
-- На реальном железе (Station Max) end-to-end ещё не проверялось — протокол в
-  `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на железе до 0921 + ADB +
-  доставленного эксплойта; gate 25 дошёл до root + permissive и 56 МБ передач;
-  прогоны 17:36 и 20:38 дошли до эксплойта, но `init_task not confirmed` и
-  повторы этой строки убили adbd (исправлено в gate 34, уточнено в gate 36);
+  копия — `OpenStationInstaller-1.0.0-gate47.apk` (историческая сборка;
+  текущая — gate 48 ниже).
+- Gate 48 (2026-12-17, глубокий аудит 16 агентов + исправления перед железом):
+  исходники gate 47 на железе ещё не запускались — последний прогон 10:23 был на APK
+  gate 46. По итогам аудита и повторных ревью: (1) проба init перенесена в
+  root-owned `$DATA/os_probe.sh`, метка `shell_data_file`, `class late_start`, лог
+  `chmod 644`; (2) `phase2.sh` ждёт `openstationd` до 7 минут (`wait_for 210 2`) и
+  теперь требует порт `:8080` как часть контракта (`openstationd не слушает порт
+  :8080` — ошибка фазы 2); (3) `tools/os_boot.c` переведён на монотонные часы
+  `CLOCK_MONOTONIC` (часы станции на холодной загрузке прыгают), общий бюджет
+  permissive ограничен 150 с, reap после SIGKILL ограничен 2 с, boot-скрипт остаётся
+  в группе init, `--check` проверяет запись, EINTR ретраится; (4) `phase1.sh`
+  fail-closed: при таймауте `sys.boot_completed`/PackageManager фаза падает, список
+  пакетов проверяется на `package:android`, `users/0.xml` не портится на
+  самозакрывающихся строках, SHA установленного ODM-файла проверяется до `mv`,
+  `$DATA` лишается group/other-write; (5) ADB/сеть: passphrase SoftAP больше не
+  выходит из `ShizukuNetworkService` (только `ap_passphrase_match`), `LogExport`
+  скрывает `ap_passphrase`-поля и `Authorization: Bearer`, Shizuku stop идемпотентен
+  и ожидается до 60 с, отмена закрывает активные ADB-сокеты, handshake имеет общий
+  дедлайн, запись пакета — 90-секундный watchdog, пустой `boot_id` больше не обходит
+  защиту, короткий поток не подаётся как доставленный; (6) OTA-маркер привязан к
+  `lastModified`, SHA-256 прерывается при отмене, `running` снимается после
+  callback'ов; (7) BLE: `StationWifiList` структурно разбирает JSON (SSID с `'`, `\`,
+  `"` и имя `ssid` больше не ломают hash-путь), `SetupStatus.parse` не путает значение
+  с ключом, поздние BLE-callback'и после stop игнорируются, `confirmJoined()` снимает
+  общий таймаут BLE после подтверждения трафиком; (8) документация приведена к
+  текущему коду. Проверки: `boot/os-boot` 697 824 Б, SHA-256
+  `557d7337f9e6f2cef4a018b29f48a5e3860e5ea24ebe699e3c140d595118def4` (NDK clang
+  `-Os -static -Wall -Wextra -Werror -s`, exit 0); `phase1.sh` 48 831 Б SHA-256
+  `526b0212fea47156d3d4818463dcf13c22fc939465164186e71794bdc8a0f82a`; `phase2.sh`
+  9 620 Б SHA-256 `b6af9b0ff2ead31049b8ed3721ea51e174e17514b6f2b2c0965e9c8d40d5aae5`;
+  `dash -n` всех скриптов — exit 0; `BleSelfTest` host JVM — `OK`;
+  `SetupResultText` — 7 checks; `checks/phase2_apps.sh` — 34 сценария PASS +
+  `Phase2Result: 20 checks passed` (`work/gate48-phase2.log`); сборка
+  `BUILD SUCCESSFUL in 23s` (`work/gate48-build.log`); APK 99 287 537 Б, SHA-256
+  `8b94e44bf54ce79d87b15b958f060352e586799bf7aa16f321ca26e2cdfb687c`; самотест на
+  `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate48-selftest.log`); копия — `OpenStationInstaller-1.0.0-gate48.apk`.
+  Железный прогон gate 47/48 ещё не выполнен: доказательство — `Permissive`, ранний лог
+  `/data/local/tmp/os-boot.log`, `/data/local/tmp/os_probe.log`, `AB_DAEMON`,
+  `PHASE2_DONE`, `:8080` LISTEN и работающий `openstationd`.
+- На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
+  ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
+  железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
+  56 МБ передач; прогоны 17:36 и 20:38 дошли до эксплойта, но `init_task not confirmed`
+  и повторы этой строки убили adbd (исправлено в gate 34, уточнено в gate 36);
   прогоны 16.12 19:45 (gate 42) и 17.12 05:40 (gate 43) дошли до `FLIP OK`,
   передали все ~75 МБ, выполнили фазу 1 и перезагрузили станцию — но приложение
   не увидело exit-файл и не запустило фазу 2 (в 05:40 доказано перезагрузкой
   станции; исправлено в gate 44). 17.12 06:37 (gate 44) — первый прогон,
   дошедший до фазы 2: APK установились, IME и HOME выбраны, но `openstationd`
-  не ответил в течение 30 с (исправляется ожиданием и диагностикой gate 45).
+  не ответил в течение 30 с (исправлено ожиданием и диагностикой gate 45).
   17.12 07:49 (gate 45 APK) — фаза 2 установила APK, лаунчер открылся, но и через
-  17.12 10:23 (gate 46 APK) — фаза 1 завершилась кодом 0, станция загрузилась,
-  APK установились, лаунчер открылся, но и через 4 минуты `openstationd` не
-  появился: `ENF=Enforcing`, ранний `/data/local/tmp/os-boot.log` и логи
-  `os-boot` отсутствуют. Gate 47 разделяет rc-действия (`openstation.rc` /
-  `openstation_adb.rc`), переименовывает сервис в `openstation_boot`, добавляет
-  независимую пробу init и `os-boot --check`. Подтверждения `AB_DAEMON`,
-  `PHASE2_DONE` и порта `:8080` на железе ещё не получено; нужен прогон
-  gate 47 на сброшенной в setup станции. Отдельно:
+  4 минуты `openstationd` не появился; 17.12 10:23 (gate 46 APK) — фаза 1
+  завершилась кодом 0, станция загрузилась, APK установились, лаунчер открылся,
+  но и через 4 минуты `openstationd` не появился: `ENF=Enforcing`, ранний
+  `/data/local/tmp/os-boot.log` и логи `os-boot` отсутствуют. Gate 47 разделяет
+  rc-действия (`openstation.rc` / `openstation_adb.rc`), переименовывает сервис в
+  `openstation_boot`, добавляет независимую пробу init и `os-boot --check`;
+  gate 48 исправляет метку пробы, таймауты os-boot, fail-closed phase 1 и контракт
+  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47/48 на железе ещё
+  не запускались, поэтому `AB_DAEMON`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
+  Нужен прогон APK gate 48 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

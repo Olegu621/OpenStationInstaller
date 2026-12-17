@@ -500,26 +500,39 @@ public final class DeviceSelfTestActivity extends Activity {
         // boot_completed while os-boot had not finished making SELinux permissive and
         // rc_block.sh had not launched openstationd yet (run 06:37). A 30-second wait
         // failed a station that was still coming up.
-        check("phase2.sh: ждёт openstationd до 4 минут после перезагрузки",
-                p2.contains("wait_for 120 2 daemon_running")
-                        && p2.contains("Ожидание openstationd (до 4 минут"),
+        check("phase2.sh: ждёт openstationd до 7 минут после перезагрузки",
+                p2.contains("wait_for 210 2 daemon_running")
+                        && p2.contains("say \"Ожидание openstationd (до 7 минут после перезагрузки)\"\n"
+                                + "wait_for 210 2 daemon_running || fail \"openstationd не запущен\"")
+                        && !p2.contains("wait_for 120 2 daemon_running")
+                        && !p2.contains("wait_for 30 2 daemon_running"),
                 "phase2.sh waits too little for openstationd after cold boot");
 
         String diag = InstallerEngine.phase2DiagnosticsCommand();
         check("диагностика фазы 2: цепочка, rc-файлы, ранний лог и init-логи",
                 diag.contains("getenforce")
-                        && diag.contains("init.svc.openstation_boot")
+                        && diag.contains("OSBOOT_PID=")
                         && diag.contains("/data/local/tmp/os-boot.log")
                         && diag.contains("openstation_adb.rc")
                         && diag.contains("openstation_probe.rc")
                         && diag.contains("/data/local/tmp/os_probe.log")
+                        && diag.contains("os_probe.sh")
                         && diag.contains("ls -lZ /odm/bin/os-boot")
                         && diag.contains("logcat -d -t 400")
                         && diag.contains("init logcat")
                         && diag.contains("dmesg 2>/dev/null")
-                        && diag.contains("--- end ---"),
+                        && diag.contains("--- end ---")
+                        && !diag.contains("init.svc")
+                        && !diag.contains("OSBOOT_SVC="),
                 "phase2 diagnostics must read rc files, init logs and probe");
 
+        check("phase1.sh: fail-closed ожидание загрузки/PM и защита $DATA/lib",
+                p1.contains("[ \"$booted\" -eq 1 ] || die")
+                        && p1.contains("[ \"$ready\" -eq 1 ] || die")
+                        && p1.contains("PackageManager не вернул список пакетов")
+                        && p1.contains("chmod -R go-w \"$DATA\"")
+                        && p1.contains("if [ \"$in_dpr\" -eq 1 ]; then"),
+                "phase1 lacks fail-closed readiness or $DATA hardening");
         check("phase1.sh: чистит старые логи холодной загрузки перед reboot",
                 p1.contains("rm -f /data/local/tmp/os-boot.log /data/local/tmp/os_probe.log \"$DATA/os-boot.log\" \"$DATA/boot.log\""),
                 "phase1.sh leaves stale os-boot logs for the next boot");
@@ -602,11 +615,26 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p1.contains("os-boot-check ok"),
                 "phase1.sh must exec-test installed os-boot before reboot");
         check("openstation_probe.rc: независимая проба init (seclabel shell)",
-                p1.contains("service openstation_probe /system/bin/sh /data/local/tmp/os_probe.sh")
+                p1.contains("service openstation_probe /system/bin/sh /data/local/openstation/os_probe.sh\n    class late_start")
                         && p1.contains("seclabel u:r:shell:s0")
                         && p1.contains("start openstation_probe")
+                        && p1.contains("cat <<'PROBE' > \"$DATA/os_probe.sh\"")
+                        && p1.contains("chown 0:0 \"$DATA/os_probe.sh\"")
+                        && p1.contains("chcon u:object_r:shell_data_file:s0 \"$DATA/os_probe.sh\"")
+                        && p1.contains("} > /data/local/tmp/os_probe.log 2>&1")
+                        && !p1.contains("/data/local/tmp/os_probe.sh")
+                        && p1.contains("chmod 755 \"$DATA/os_probe.sh\"")
                         && p1.contains("install_odm_file \"$DATA/openstation_probe.rc.new\" /odm/etc/init/openstation_probe.rc 0644 u:object_r:vendor_configs_file:s0 \"$RC_PROBE_SHA\""),
                 "init probe service/rc is missing");
+        String redactedJson = LogExport.redact("{\"ap_passphrase\":\"secret123\"}");
+        check("LogExport: скрывает ap_passphrase и другие секреты",
+                !redactedJson.contains("secret123")
+                        && redactedJson.endsWith("[скрыто]")
+                        && LogExport.redact("ap_passphrase=secret123").equals("[скрыто]")
+                        && LogExport.redact("OpenStation: готово").equals("OpenStation: готово")
+                        && LogExport.redact("до\nAuthorization: Bearer abc\nпосле")
+                                .equals("до\n[скрыто]\nпосле"),
+                "LogExport does not redact ap_passphrase");
     }
 
     private static int countLines(String text, String exact) {

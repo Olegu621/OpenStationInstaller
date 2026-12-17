@@ -325,6 +325,12 @@ public final class SetupOrchestrator {
             stage(Stage.FAILED, message);
             log("ОШИБКА: " + message);
             Log.w(TAG, "setup failed", e);
+        } catch (Throwable t) {
+            // An Error must still finish the run; otherwise running stays true forever.
+            message = cancelled.get() ? "Отменено пользователем" : InstallerEngine.brief(t);
+            stage(Stage.FAILED, message);
+            log("ОШИБКА: " + message);
+            Log.e(TAG, "setup failed fatally", t);
         } finally {
             cleanup(generation);
             awaitTeardown();
@@ -713,11 +719,11 @@ public final class SetupOrchestrator {
         if (latch == null) {
             throw new IOException("Shizuku: запуск не начат");
         }
-        if (!latch.await(60, TimeUnit.SECONDS)) {
+        if (!latch.await(120, TimeUnit.SECONDS)) {
             checkCancelled();
             String failure = shizukuFailure;
             throw new IOException(failure != null ? "Shizuku: " + failure
-                    : "Сеть Shizuku не запустилась за 60 секунд");
+                    : "Сеть Shizuku не запустилась за 120 секунд");
         }
         checkCancelled();
         String failure = shizukuFailure;
@@ -1000,6 +1006,10 @@ public final class SetupOrchestrator {
                         >= TimeUnit.MILLISECONDS.toNanos(STATION_NETWORK_GRACE_MS)) {
                     log("BLE: станция уже в сети (DNS/HTTP) — подтверждаю подключение"
                             + " по трафику");
+                    BleProvisioner current = ble;
+                    if (current != null) {
+                        current.confirmJoined();
+                    }
                     logTunnelTotals(network, tunnelBase);
                     return;
                 }
@@ -1550,8 +1560,16 @@ public final class SetupOrchestrator {
     // ------------------------------------------------------------------
 
     private void install(InstallerEngine.Station station) throws Exception {
+        checkCancelled();
         InstallerEngine installer = new InstallerEngine(context, this::log);
-        engine = installer;
+        synchronized (this) {
+            engine = installer;
+        }
+        // Close the cancel window between confirmBuild() and publishing this engine.
+        if (cancelled.get()) {
+            installer.cancel();
+        }
+        checkCancelled();
         final int[] lastPercent = {-1};
         installer.install(station, (percent, stageName) -> {
             if (percent == lastPercent[0]) {
@@ -1709,7 +1727,14 @@ public final class SetupOrchestrator {
             if (shizukuNetwork != null) {
                 try {
                     shizukuNetwork.stop();
-                    log("Сеть Shizuku остановлена");
+                    if (shizukuNetwork.awaitStopped(60, TimeUnit.SECONDS)) {
+                        log("Сеть Shizuku остановлена");
+                    } else {
+                        log("Сеть Shizuku: остановка не завершилась за 60 с — продолжаю");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    log("Сеть Shizuku: ожидание остановки прервано");
                 } catch (RuntimeException e) {
                     log("Shizuku stop: " + InstallerEngine.brief(e));
                 }

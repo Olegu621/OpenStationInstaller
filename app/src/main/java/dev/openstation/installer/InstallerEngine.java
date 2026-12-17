@@ -70,7 +70,7 @@ final class InstallerEngine {
     static final String HASH_DAEMON =
             "237432b516834f8313aabe54e8a0d83dd57ce568308089fd5181d1548c27dff0";
     static final String HASH_OS_BOOT =
-            "a32f1f469f74520873f7964b81612cbd853c9af904379f1fdbd50f86d4018f02";
+            "557d7337f9e6f2cef4a018b29f48a5e3860e5ea24ebe699e3c140d595118def4";
     static final String PERMISSIVE_FLIP_ADDR_0921 = "0x291352c";
 
     /**
@@ -142,6 +142,11 @@ final class InstallerEngine {
 
     void cancel() {
         cancelled.set(true);
+        AdbClient.closeActive();
+    }
+
+    boolean isCancelled() {
+        return cancelled.get();
     }
 
     // ------------------------------------------------------------------
@@ -383,6 +388,9 @@ final class InstallerEngine {
     // ------------------------------------------------------------------
 
     void install(Station station, Progress progress) throws Exception {
+        if (cancelled.get()) {
+            throw new IOException("Отменено");
+        }
         progress.progress(0, "Подключение");
         log.log("Подключение к " + station.ip + ":" + PORT);
         AdbClient adb = AdbClient.connect(station.ip, PORT, crypto, log::log, 8000, 240_000);
@@ -585,10 +593,16 @@ final class InstallerEngine {
                 // Only file transfer is repeatable. A missing reply does not mean pm failed.
                 AdbClient.ShellResult r;
                 try {
-                    r = adb2.shell("/system/bin/sh " + TMP + "/os_phase2.sh 2>&1", 900);
+                    r = adb2.shell("/system/bin/sh " + TMP + "/os_phase2.sh 2>&1", 1200);
                 } catch (IOException e) {
                     log.log("Фаза 2: " + brief(e));
+                    if (!cancelled.get() && adb2.isAlive()) {
+                        logPhase2Diagnostics(adb2);
+                    }
                     throw new IOException(cancelled.get() ? "Отменено" : Phase2Result.NO_REPLY, e);
+                }
+                if (cancelled.get()) {
+                    throw new IOException("Отменено");
                 }
                 String output = sanitize(r.stdout);
                 log.log(output);
@@ -873,10 +887,14 @@ final class InstallerEngine {
                 cand = AdbClient.connect(ip, PORT, crypto, log::log, 5000, 30_000);
                 Station recheck = probe(cand, ip);
                 String nowBoot = recheck.prop("AB_BOOT");
-                if (expectedBoot != null && !expectedBoot.isEmpty() && !nowBoot.isEmpty()
-                        && !expectedBoot.equals(nowBoot)) {
-                    throw new IOException("Станция перезагрузилась во время получения root (новый boot_id). "
-                            + "Перезапустите установку.");
+                if (expectedBoot != null && !expectedBoot.isEmpty()) {
+                    if (nowBoot.isEmpty()) {
+                        throw new IOException("ADB: не удалось прочитать boot_id станции");
+                    }
+                    if (!expectedBoot.equals(nowBoot)) {
+                        throw new IOException("Станция перезагрузилась во время получения root (новый boot_id). "
+                                + "Перезапустите установку.");
+                    }
                 }
                 waitForNoActiveRootChannel(cand, 30_000L);
                 log.log("ADB: соединение восстановлено (" + ip + ")");
@@ -1620,12 +1638,16 @@ final class InstallerEngine {
                 cand = AdbClient.connect(ip, PORT, crypto, log::log, 6000, 20_000);
                 String nowBoot = cand.shell(
                         "cat /proc/sys/kernel/random/boot_id 2>/dev/null", 15).stdout.trim();
-                if (expectedBoot != null && !expectedBoot.isEmpty()
-                        && !nowBoot.isEmpty() && !expectedBoot.equals(nowBoot)) {
-                    throw new StationRebootedException("Станция перезагрузилась во время установки "
-                            + "(boot_id " + expectedBoot + " → " + nowBoot + "). Установка остановлена; "
-                            + "запустите её заново: доставленные файлы сверяются по SHA-256 и "
-                            + "не передаются повторно.");
+                if (expectedBoot != null && !expectedBoot.isEmpty()) {
+                    if (nowBoot.isEmpty()) {
+                        throw new IOException("ADB: не удалось прочитать boot_id станции");
+                    }
+                    if (!expectedBoot.equals(nowBoot)) {
+                        throw new StationRebootedException("Станция перезагрузилась во время установки "
+                                + "(boot_id " + expectedBoot + " → " + nowBoot + "). Установка остановлена; "
+                                + "запустите её заново: доставленные файлы сверяются по SHA-256 и "
+                                + "не передаются повторно.");
+                    }
                 }
                 return cand;
             } catch (StationRebootedException e) {
@@ -1646,7 +1668,7 @@ final class InstallerEngine {
             cmd.append("[ -f ").append(f[1]).append(" ] && sha256sum ").append(f[1]).append("; ");
         }
         try {
-            AdbClient.ShellResult r = adb.shell(cmd.toString(), 45);
+            AdbClient.ShellResult r = adb.shell(cmd.toString(), 60);
             return parseSha256Lines(r.stdout);
         } catch (Exception e) {
             return new LinkedHashMap<>();
@@ -1871,15 +1893,14 @@ final class InstallerEngine {
     static String phase2DiagnosticsCommand() {
         return "echo ENF=$(getenforce 2>/dev/null); "
                 + "echo BOOT=$(getprop sys.boot_completed 2>/dev/null); "
-                + "echo OSBOOT_SVC=$(getprop init.svc.openstation_boot 2>/dev/null); "
-                + "echo OSBOOT_OLD_SVC=$(getprop init.svc.os-boot 2>/dev/null); "
                 + "echo OSBOOT_PID=$(pidof os-boot 2>/dev/null); "
                 + "echo DAEMON_PID=$(pidof openstationd 2>/dev/null); "
                 + "echo --- files ---; "
                 + "ls -ldZ /odm/etc/init /data/local/openstation /data/local/tmp 2>&1; "
                 + "ls -lZ /odm/bin/os-boot /odm/bin/permissive /odm/etc/init/openstation.rc "
                 + "/odm/etc/init/openstation_adb.rc /odm/etc/init/openstation_probe.rc "
-                + DATA + "/os_boot.sh " + DATA + "/rc_block.sh " + DATA + "/openstationd "
+                + DATA + "/os_boot.sh " + DATA + "/rc_block.sh " + DATA + "/os_probe.sh "
+                + DATA + "/openstationd "
                 + "/data/local/tmp/os-boot.log /data/local/tmp/os_probe.log 2>&1; "
                 + "echo --- openstation.rc ---; cat /odm/etc/init/openstation.rc 2>&1; "
                 + "echo --- openstation_adb.rc ---; cat /odm/etc/init/openstation_adb.rc 2>&1; "
@@ -1914,7 +1935,7 @@ final class InstallerEngine {
         }
     }
 
-    static String brief(Exception e) {
+    static String brief(Throwable e) {
         String m = e.getMessage();
         return (m == null || m.isEmpty()) ? e.getClass().getSimpleName() : m;
     }

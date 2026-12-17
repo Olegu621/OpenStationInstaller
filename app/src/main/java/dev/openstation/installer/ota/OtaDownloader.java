@@ -122,14 +122,19 @@ public final class OtaDownloader {
         } finally {
             connection = null;
             worker = null;
-            running.set(false);
         }
 
-        if (done) {
-            notifyProgress(OtaRepository.EXPECTED_SIZE, OtaRepository.EXPECTED_SIZE, true);
-            notifyDone();
-        } else if (error != null) {
-            notifyError(error);
+        try {
+            if (cancelled.get()) {
+                Log.d(TAG, "Загрузка отменена");
+            } else if (done) {
+                notifyProgress(OtaRepository.EXPECTED_SIZE, OtaRepository.EXPECTED_SIZE, true);
+                notifyDone();
+            } else if (error != null) {
+                notifyError(error);
+            }
+        } finally {
+            running.set(false);
         }
     }
 

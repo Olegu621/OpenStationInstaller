@@ -227,6 +227,26 @@ public final class ShizukuNetworkService extends IShizukuNetwork.Stub {
         }
     }
 
+    private static void invokeSetPassphrase(Class<?> builderClass, Object builder,
+                                             String password, int securityType) throws Exception {
+        try {
+            builderClass.getMethod("setPassphrase", String.class, int.class)
+                    .invoke(builder, password, securityType);
+            return;
+        } catch (NoSuchMethodException ignored) {
+            // Try the vendor overloads below.
+        }
+        try {
+            builderClass.getMethod("setPassphrase", String.class, int.class, int.class)
+                    .invoke(builder, password, securityType, 0);
+            return;
+        } catch (NoSuchMethodException ignored) {
+            // Try the newer boolean overload below.
+        }
+        builderClass.getMethod("setPassphrase", String.class, int.class, boolean.class)
+                .invoke(builder, password, securityType, false);
+    }
+
     @Override
     public synchronized String startHotspot(String ssid, String password) {
         try {
@@ -252,8 +272,7 @@ public final class ShizukuNetworkService extends IShizukuNetwork.Stub {
             Object builder = softApBuilder.getConstructor().newInstance();
             this.expectedPassphrase = password;
             softApBuilder.getMethod("setSsid", String.class).invoke(builder, ssid);
-            softApBuilder.getMethod("setPassphrase", String.class, Integer.TYPE)
-                    .invoke(builder, password, 1);            // SECURITY_TYPE_WPA2_PSK
+            invokeSetPassphrase(softApBuilder, builder, password, 1); // SECURITY_TYPE_WPA2_PSK
             softApBuilder.getMethod("setBand", Integer.TYPE)
                     .invoke(builder, 1);                      // BAND_2GHZ
             // Optional hardening: some OEM builds enable a client allowlist or an idle
@@ -358,14 +377,12 @@ public final class ShizukuNetworkService extends IShizukuNetwork.Stub {
                     json.put("ap_band", config.getClass().getMethod("getBand").invoke(config));
                     json.put("ap_security",
                             config.getClass().getMethod("getSecurityType").invoke(config));
-                    // The AP passphrase itself is not otherwise observable, and an OEM image
-                    // that stores a different key than requested makes the BLE credentials
-                    // unjoinable with no visible cause. Compare it against what was set and
-                    // expose the actual value so the orchestrator can adopt it.
+                    // The AP passphrase itself is secret and must never leave the service:
+                    // it is also the station credential. Compare it against what was set and
+                    // expose only the boolean match, never the stored value.
                     try {
                         Object stored = config.getClass().getMethod("getPassphrase")
                                 .invoke(config);
-                        json.put("ap_passphrase", stored == null ? JSONObject.NULL : stored);
                         json.put("ap_passphrase_match", stored != null
                                 && this.expectedPassphrase != null
                                 && this.expectedPassphrase.equals(stored));

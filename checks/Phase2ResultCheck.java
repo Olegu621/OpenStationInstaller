@@ -33,15 +33,22 @@ public final class Phase2ResultCheck {
         reject(1, normal, "код 1");
         reject(-1, normal, Phase2Result.NO_REPLY);
         reject(-1, "", Phase2Result.NO_REPLY);
-        reject(0, "", "отчёт");
-        reject(0, "[phase2] PHASE2_DONE\n", "отчёт");
-        reject(0, normal.replace("PHASE2_DONE", "PHASE2_DONE_EXTRA"), "отчёт");
-        reject(0, normal.substring(0, normal.indexOf("AB_HOME=")), "отчёт");
-        reject(0, normal.replace("AB_IME=package:/", "AB_IME=package:"), "APK");
-        reject(0, normal.replace("AB_LAUNCHER=", "AB_IME="), "APK");
-        reject(0, normal.replace("/.OpenStationImeService", "/.Other"), "клавиатуры");
-        reject(0, normal.replace("AB_HOME=com.openstation.launcher/", "AB_HOME=other/"), "экрана");
-        reject(0, normal.replace("AB_DAEMON=123 456", "AB_DAEMON=0"), "openstationd");
+        reject(0, "", "итоговый отчёт");
+        reject(0, "[phase2] PHASE2_DONE\n", "итоговый отчёт");
+        reject(0, normal.replace("PHASE2_DONE", "PHASE2_DONE_EXTRA"), "итоговый отчёт");
+        reject(0, normal.substring(0, normal.indexOf("AB_HOME=")), "итоговый отчёт");
+        reject(0, normal.replace("AB_IME=package:/", "AB_IME=package:"), "пути обоих APK");
+        reject(0, normal.replace("AB_LAUNCHER=", "AB_IME="), "пути обоих APK");
+        reject(0, normal.replace("AB_IME=package:/apps/com.openstation.ime/base.apk",
+                "AB_IME=package:/apps/com.openstation.launcher/base.apk"), "пути обоих APK");
+        reject(0, normal.replace("AB_LAUNCHER=package:/apps/com.openstation.launcher/base.apk",
+                "AB_LAUNCHER=package:/apps/com.openstation.ime/base.apk"), "пути обоих APK");
+        reject(0, normal.replace("AB_IME=package:/apps/com.openstation.ime/",
+                "AB_IME=package:/apps/other/"), "пути обоих APK");
+        reject(0, normal + "[phase2] trailing\n", "итоговый отчёт");
+        reject(0, normal.replace("/.OpenStationImeService", "/.Other"), "выбор клавиатуры");
+        reject(0, normal.replace("AB_HOME=com.openstation.launcher/", "AB_HOME=other/"), "выбор домашнего экрана");
+        reject(0, normal.replace("AB_DAEMON=123 456", "AB_DAEMON=123 0"), "запуск openstationd");
         System.out.println("Phase2Result: " + passed + " checks passed");
     }
 }

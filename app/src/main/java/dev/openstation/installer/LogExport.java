@@ -21,7 +21,7 @@ final class LogExport {
     private static final int REQUEST = 44;
     private static final String PENDING = "logExport.pending";
     private static final Pattern SECRET = Pattern.compile(
-            "(?iu)(?:\\b(?:password|passwd|passphrase|psk|token|access_token|refresh_token|"
+            "(?iu)(?:\\b(?:\\w*(?:password|passwd|passphrase|psk|token|access_token|refresh_token)\\w*|"
                     + "authorization|cookie|пароль|токен)\\b[\"']?\\s*[:=]|\\b(?:Bearer|OAuth)\\s+).*"
     );
     private String pending;

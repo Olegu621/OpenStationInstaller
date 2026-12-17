@@ -25,8 +25,8 @@ final class Phase2Result {
         if (start < 0 || !lines[lines.length - 1].equals("[phase2] PHASE2_DONE")) {
             throw new IOException("Фаза 2: не получен полный итоговый отчёт.");
         }
-        if (!lines[start].matches("AB_IME=package:/\\S+\\.apk")
-                || !lines[start + 1].matches("AB_LAUNCHER=package:/\\S+\\.apk")) {
+        if (!lines[start].matches("AB_IME=package:/\\S*com\\.openstation\\.ime\\S*\\.apk")
+                || !lines[start + 1].matches("AB_LAUNCHER=package:/\\S*com\\.openstation\\.launcher\\S*\\.apk")) {
             throw new IOException("Фаза 2: не подтверждены пути обоих APK.");
         }
         if (!component(lines[start + 2], "AB_DEFAULT_IME=com.openstation.ime/",

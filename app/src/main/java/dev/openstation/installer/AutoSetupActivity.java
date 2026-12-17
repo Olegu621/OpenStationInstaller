@@ -78,16 +78,21 @@ public final class AutoSetupActivity extends Activity {
      * completion then continues into the setup without another tap.
      */
     private static volatile boolean pendingStart;
+    /** Terminal setup result kept until a live Activity shows it after recreation. */
+    private static volatile boolean pendingResult;
+    private static volatile boolean pendingResultOk;
+    private static volatile String pendingResultMessage;
+    /** Set when the user leaves the screen so a cancelled run's result is not shown later. */
+    private static volatile boolean discardPendingResult;
 
     /** Guards the shared downloader slot against cleanup races between runs. */
     private static final Object DOWNLOAD_LOCK = new Object();
 
     /**
      * Builds a downloader whose listener clears the static slot only if this exact
-     * downloader is still the active one. OtaDownloader sets {@code running=false} before it
-     * delivers onDone/onError, so a run in that window can overlap a newly started one; an
-     * unconditional clear here would null the newer downloader and let a third run start on
-     * the same .part — two writers on one file.
+     * downloader is still the active one. OtaDownloader keeps running=true until its
+     * terminal callback returns, so identity-clearing keeps a dying run from dropping a
+     * newer downloader while preserving the single-writer .part invariant.
      */
     private static OtaDownloader newDownloader(OtaRepository repo, Context appContext) {
         AtomicReference<OtaDownloader> self = new AtomicReference<>();
@@ -103,12 +108,14 @@ public final class AutoSetupActivity extends Activity {
             @Override
             public void onDone() {
                 clearDownloaderSlot(self.get());
-                // Release here, outside the Activity: onDestroy may run between the
-                // downloader clearing running and a UI callback being delivered.
-                KeepAliveService.release(appContext, KeepAliveService.OWNER_OTA);
                 OtaDownloader.Listener sink = downloadListener;
                 if (sink != null) {
+                    // Keep OWNER_OTA until the UI callback had a chance to take OWNER_SETUP:
+                    // releasing here first would leave a backgrounded Activity with no
+                    // foreground service when doStart() runs on Android 12+.
                     sink.onDone();
+                } else {
+                    KeepAliveService.release(appContext, KeepAliveService.OWNER_OTA);
                 }
             }
 
@@ -240,8 +247,12 @@ public final class AutoSetupActivity extends Activity {
                         .remove(PREF_PENDING_WIFI_PASSWORD)
                         .apply();
             }
-            String text = SetupResultText.format(ok, message);
-            log(ok ? "=== ЗАВЕРШЕНО: " + message + " ===" : "=== ОШИБКА: " + message + " ===");
+            if (!dead()) {
+                log(ok ? "=== ЗАВЕРШЕНО: " + message + " ===" : "=== ОШИБКА: " + message + " ===");
+            }
+            pendingResultOk = ok;
+            pendingResultMessage = message;
+            pendingResult = true;
             SetupOrchestrator finishedOrchestrator = orchestrator;
             ui.post(() -> {
                 boolean mine = finishedOrchestrator != null
@@ -250,15 +261,15 @@ public final class AutoSetupActivity extends Activity {
                 if (mine) {
                     sharedOrchestrator = null;
                 }
-                if (dead()) {
+                if (discardPendingResult) {
+                    discardPendingResult = false;
+                    pendingResult = false;
                     return;
                 }
-                orchestrator = null;
-                setupFinished = true;
-                updateControls();
-                showStep(ok ? SetupOrchestrator.Stage.DONE : SetupOrchestrator.Stage.FAILED);
-                stageView.setText(text);
-                stageView.setTextColor(ok ? ACCENT : DANGER);
+                AutoSetupActivity target = !dead() ? AutoSetupActivity.this : currentInstance;
+                if (target != null && !target.dead()) {
+                    target.consumeFinishedResult();
+                }
             });
         }
     };
@@ -282,18 +293,21 @@ public final class AutoSetupActivity extends Activity {
         public void onDone() {
             ui.post(() -> {
                 releaseWakeLock();
-                if (dead()) {
-                    return;
-                }
-                log("Прошивка 5000000921 скачана и проверена (SHA-256).");
-                refreshOtaState();
-                if (pendingStart) {
-                    pendingStart = false;
-                    AutoSetupActivity target = currentInstance;
-                    if (target != null && !target.dead()) {
-                        target.doStart();
+                AutoSetupActivity target = !dead() ? AutoSetupActivity.this : currentInstance;
+                if (target != null && !target.dead()) {
+                    if (target == AutoSetupActivity.this) {
+                        log("Прошивка 5000000921 скачана и проверена (SHA-256).");
+                    } else {
+                        target.releaseWakeLock();
+                    }
+                    target.refreshOtaState();
+                    if (pendingStart) {
+                        target.maybeResumePendingStart();
                     }
                 }
+                // Deferred from the forwarder: doStart() above (if it ran) already took
+                // OWNER_SETUP while this owner kept the foreground service alive.
+                KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_OTA);
             });
         }
 
@@ -320,6 +334,7 @@ public final class AutoSetupActivity extends Activity {
         downloadListener = downloadCallbacks;
         currentInstance = this;
         buildUi();
+        consumeFinishedResult();
         requestSetupPermissions();
         try {
             Shizuku.addRequestPermissionResultListener(permissionListener);
@@ -340,11 +355,17 @@ public final class AutoSetupActivity extends Activity {
         }
 
         OtaDownloader downloader = sharedDownloader;
-        if (downloader != null && downloader.isRunning()) {
+        if (downloader != null && downloader.isRunning() && !downloader.isCancelled()) {
             otaStatusView.setText("Скачивание прошивки продолжается…");
             otaStatusView.setTextColor(ACCENT);
             log("Скачивание прошивки 5000000921 продолжается в фоне.");
-        } else if (importing) {
+        } else if (downloader != null && downloader.isRunning()) {
+            otaStatusView.setText("Останавливаю загрузку прошивки…");
+            otaStatusView.setTextColor(MUTED);
+        } else if (downloader != null) {
+            clearDownloaderSlot(downloader);
+        }
+        if (importing) {
             otaStatusView.setText("Импорт прошивки выполняется…");
             otaStatusView.setTextColor(ACCENT);
             log("Импорт прошивки 5000000921 продолжается в фоне.");
@@ -361,6 +382,10 @@ public final class AutoSetupActivity extends Activity {
         super.onResume();
         // Picks up an import/download that finished while this Activity was recreated or
         // behind the file picker.
+        OtaDownloader stale = sharedDownloader;
+        if (stale != null && !stale.isRunning()) {
+            clearDownloaderSlot(stale);
+        }
         refreshOtaState();
         refreshModeState();
         syncWakeLock();
@@ -396,10 +421,32 @@ public final class AutoSetupActivity extends Activity {
                 downloader.cancel();
                 // cancel() fires no terminal callback, so this run's owner would leak.
                 KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_OTA);
+                // Wait for the cancelled worker outside any Activity: once it stops the
+                // static slot must be cleared and a reopened Activity refreshed.
+                final OtaDownloader cancelled = downloader;
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (cancelled.isRunning()) {
+                            ui.postDelayed(this, 500L);
+                            return;
+                        }
+                        clearDownloaderSlot(cancelled);
+                        AutoSetupActivity target = currentInstance;
+                        if (target != null && !target.dead()) {
+                            target.refreshOtaState();
+                            target.syncWakeLock();
+                        }
+                    }
+                }, 500L);
+            } else if (downloader != null) {
+                clearDownloaderSlot(downloader);
             }
             // Leaving the screen abandons the one-button run: a later download completion
             // must not start the pipeline behind the user's back.
             pendingStart = false;
+            discardPendingResult = true;
+            pendingResult = false;
             if (downloadListener == downloadCallbacks) {
                 downloadListener = null;
             }
@@ -603,6 +650,22 @@ public final class AutoSetupActivity extends Activity {
             default:
                 return -1;
         }
+    }
+
+    /** Consumes a terminal setup result kept while no live Activity could show it. */
+    private void consumeFinishedResult() {
+        if (!pendingResult || dead() || stageView == null) {
+            return;
+        }
+        boolean ok = pendingResultOk;
+        String message = pendingResultMessage;
+        pendingResult = false;
+        orchestrator = null;
+        setupFinished = true;
+        updateControls();
+        showStep(ok ? SetupOrchestrator.Stage.DONE : SetupOrchestrator.Stage.FAILED);
+        stageView.setText(SetupResultText.format(ok, message == null ? "" : message));
+        stageView.setTextColor(ok ? ACCENT : DANGER);
     }
 
     private void showStep(SetupOrchestrator.Stage stage) {
@@ -861,7 +924,10 @@ public final class AutoSetupActivity extends Activity {
 
     /** Re-acquires after rotation and drops the lock when nothing is running. */
     private void syncWakeLock() {
-        if (isDownloading() || importing) {
+        OtaDownloader downloader = sharedDownloader;
+        boolean activeDownload = downloader != null && downloader.isRunning()
+                && !downloader.isCancelled();
+        if (activeDownload || importing) {
             acquireWakeLock();
         } else {
             releaseWakeLock();
@@ -1012,6 +1078,9 @@ public final class AutoSetupActivity extends Activity {
                 repo.importFrom(uri);
             } catch (Exception e) {
                 failure = InstallerEngine.brief(e);
+            } catch (Throwable t) {
+                // An Error must still clear importing/owner state below.
+                failure = InstallerEngine.brief(t);
             }
             final String result = failure;
             importing = false;
@@ -1046,6 +1115,7 @@ public final class AutoSetupActivity extends Activity {
             log("Импорт не удался: " + failure);
         }
         refreshOtaState();
+        maybeResumePendingStart();
     }
 
     // ------------------------------------------------------------------
@@ -1059,7 +1129,8 @@ public final class AutoSetupActivity extends Activity {
      * still be running on onCreate, so applyModeState() calls this again when it lands.
      */
     private void maybeResumePendingStart() {
-        if (!pendingStart || setupRunning() || isDownloading() || importing || !modeReady()) {
+        if (!pendingStart || setupRunning() || isDownloading() || importing || !modeReady()
+                || !blePermissionsGranted()) {
             return;
         }
         OtaRepository repo = otaRepo;
@@ -1126,6 +1197,8 @@ public final class AutoSetupActivity extends Activity {
         // Android 12+ refuses a foreground-service start from a background thread, so take
         // the owner here, on the UI thread, while the Activity is visible. The worker's own
         // acquire is idempotent (owner set); cleanup releases the owner when the run ends.
+        discardPendingResult = false;
+        pendingResult = false;
         KeepAliveService.acquire(getApplicationContext(), KeepAliveService.OWNER_SETUP);
         try {
             SetupOrchestrator fresh = new SetupOrchestrator(getApplicationContext(), setupListener);
@@ -1185,12 +1258,21 @@ public final class AutoSetupActivity extends Activity {
                     OtaDownloader current = sharedDownloader;
                     if (current != null && current.isRunning()) {
                         ui.postDelayed(this, 500L);
+                    } else if (current != null) {
+                        clearDownloaderSlot(current);
+                        syncWakeLock();
+                        updateControls();
                     }
                 }
             }, 500L);
             return;
         }
+        OtaDownloader stale = sharedDownloader;
+        if (stale != null && !stale.isRunning()) {
+            clearDownloaderSlot(stale);
+        }
         log("Нет активной автонастройки.");
+        refreshOtaState();
     }
 
     // ------------------------------------------------------------------

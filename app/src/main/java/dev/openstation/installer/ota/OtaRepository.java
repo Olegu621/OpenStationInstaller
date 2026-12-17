@@ -259,7 +259,12 @@ public final class OtaRepository {
         if (uri == null) {
             throw new IOException("Файл прошивки не выбран");
         }
+        File part = partFile();
         long available = availableBytes();
+        // The import truncates the existing .part first, so its blocks count as free.
+        if (part.isFile()) {
+            available += part.length();
+        }
         if (available < EXPECTED_SIZE) {
             throw new IOException("Недостаточно места для прошивки: нужно " + EXPECTED_SIZE
                     + " байт, свободно " + available + " байт");
@@ -277,16 +282,24 @@ public final class OtaRepository {
             throw new IOException("Не удалось открыть выбранный файл (провайдер вернул пустой поток)");
         }
 
-        File part = partFile();
         try (InputStream in = source; FileOutputStream out = new FileOutputStream(part)) {
             byte[] buf = new byte[BUFFER_SIZE];
+            long written = 0L;
             int n;
             while ((n = in.read(buf)) > 0) {
+                written += n;
+                // The picker accepts */*: stop a multi-GB mispick before it fills storage.
+                if (written > EXPECTED_SIZE) {
+                    throw new IOException("Файл больше " + EXPECTED_SIZE + " байт");
+                }
                 out.write(buf, 0, n);
             }
             out.flush();
             out.getFD().sync();
         } catch (IOException e) {
+            part.delete();
+            throw new IOException("Не удалось скопировать файл прошивки: " + msg(e), e);
+        } catch (RuntimeException e) {
             part.delete();
             throw new IOException("Не удалось скопировать файл прошивки: " + msg(e), e);
         }
@@ -301,7 +314,13 @@ public final class OtaRepository {
         // Hash the copy before it can replace anything: a same-size but corrupt
         // file must never destroy a previously verified firmware. moveReplacing()
         // keeps the old file as .bak until the new one is in place.
-        String sha = verifyFile(part);
+        String sha;
+        try {
+            sha = verifyFile(part);
+        } catch (IOException e) {
+            part.delete();
+            throw new IOException("Не удалось проверить файл прошивки: " + msg(e), e);
+        }
         if (!EXPECTED_SHA256.equalsIgnoreCase(sha)) {
             part.delete();
             throw new IOException("SHA-256 не совпал: выбранный файл не является официальной "

@@ -69,10 +69,19 @@ public final class OtaDownloader {
         }
         cancelled.set(false);
         lastReportNs = 0L;
-        Thread t = new Thread(this::run, "ota-downloader");
-        t.setDaemon(true);
-        worker = t;
-        t.start();
+        try {
+            Thread t = new Thread(this::run, "ota-downloader");
+            t.setDaemon(true);
+            worker = t;
+            t.start();
+        } catch (Throwable t) {
+            // A failed thread start must not leave running=true forever (Cancel would
+            // then poll forever and no terminal callback would ever be delivered).
+            worker = null;
+            running.set(false);
+            notifyError(t instanceof Exception ? (Exception) t
+                    : new RuntimeException("Не удалось запустить загрузку: " + t, t));
+        }
     }
 
     /**
@@ -99,6 +108,11 @@ public final class OtaDownloader {
         return running.get();
     }
 
+    /** True after {@link #cancel()} was called for this run. */
+    public boolean isCancelled() {
+        return cancelled.get();
+    }
+
     // ------------------------------------------------------------------
     // Worker
     // ------------------------------------------------------------------
@@ -107,21 +121,33 @@ public final class OtaDownloader {
         boolean done = false;
         Exception error = null;
         try {
-            if (repo.isReady()) {
-                Log.i(TAG, "Прошивка уже загружена и проверена");
-                done = true;
-            } else {
-                done = downloadOrVerifyExisting();
+            try {
+                if (repo.isReady()) {
+                    Log.i(TAG, "Прошивка уже загружена и проверена");
+                    done = true;
+                } else {
+                    done = downloadOrVerifyExisting();
+                }
+            } catch (Exception e) {
+                if (cancelled.get()) {
+                    Log.d(TAG, "Загрузка отменена");
+                } else {
+                    error = e;
+                }
+            } finally {
+                connection = null;
+                worker = null;
             }
-        } catch (Exception e) {
-            if (cancelled.get()) {
-                Log.d(TAG, "Загрузка отменена");
-            } else {
-                error = e;
-            }
-        } finally {
+        } catch (Throwable t) {
+            // An Error must still finish the run: running=false in the finally below
+            // and a terminal callback keep the UI from locking up forever.
             connection = null;
             worker = null;
+            if (!cancelled.get()) {
+                error = t instanceof Exception ? (Exception) t
+                        : new RuntimeException("Сбой загрузки прошивки: " + t, t);
+                Log.e(TAG, "Сбой загрузки прошивки", t);
+            }
         }
 
         try {
@@ -241,12 +267,16 @@ public final class OtaDownloader {
                 Log.i(TAG, "Докачка с " + existing + " байта, всего " + total);
             } else if (code == HttpURLConnection.HTTP_OK) {
                 long announced = conn.getContentLengthLong();
-                if (announced >= 0L && announced != OtaRepository.EXPECTED_SIZE) {
-                    // A 200 that is not the expected entity (error page, replaced or
-                    // shortened object) must never be kept as a resume prefix.
+                if (announced != OtaRepository.EXPECTED_SIZE) {
+                    // A 200 that is not the exact expected entity (error page, replaced,
+                    // shortened or unknown-length response) must never be kept as a
+                    // resume prefix.
                     part.delete();
-                    throw new IOException("Сервер вернул " + announced + " байт вместо "
-                            + OtaRepository.EXPECTED_SIZE + " — это не файл прошивки. "
+                    throw new IOException((announced < 0L
+                            ? "Сервер не сообщил размер файла прошивки"
+                            : "Сервер вернул " + announced + " байт вместо "
+                            + OtaRepository.EXPECTED_SIZE)
+                            + " — это не файл прошивки. "
                             + "Частичный файл удалён, повторите загрузку.");
                 }
                 if (existing > 0L) {

@@ -202,6 +202,8 @@ public final class BleProvisioner {
     private final WifiListAssembler wifiListAssembler = new WifiListAssembler();
     /** Whether wifiList is still polled while the station is joining (post-write). */
     private boolean statusWifiPolling;
+    /** Separate assembler for the join-time diagnostic polls (never mixes with pre-join). */
+    private final WifiListAssembler statusWifiListAssembler = new WifiListAssembler();
     /** Last wifiList payload logged during the join attempt, to log changes only. */
     private String lastStatusWifiListText = "";
     private int statusWifiPollFailures;
@@ -343,6 +345,7 @@ public final class BleProvisioner {
         this.lastWifiListText = "";
         this.wifiListAssembler.reset();
         this.statusWifiPolling = false;
+        this.statusWifiListAssembler.reset();
         this.lastStatusWifiListText = "";
         this.statusWifiPollFailures = 0;
         this.lastStatusAt = 0L;
@@ -1496,6 +1499,7 @@ public final class BleProvisioner {
         // during the join attempt is the evidence for what the station saw at that moment.
         if (wifiListCharacteristic != null) {
             statusWifiPolling = true;
+            statusWifiListAssembler.reset();
             lastStatusWifiListText = lastWifiListText;
             statusWifiPollFailures = 0;
             scheduleStatusWifiPoll(STATUS_WIFI_POLL_GAP_MS);
@@ -1563,9 +1567,15 @@ public final class BleProvisioner {
             return;
         }
         lastStatusWifiListText = text;
-        Boolean visible = ssid == null || ssid.isEmpty()
-                ? null : StationWifiList.mentions(value, ssid);
         log("wifiList во время попытки подключения (" + value.length + " bytes): " + text);
+        byte[] assembled = statusWifiListAssembler.append(value);
+        if (assembled == null) {
+            log("wifiList: получен фрагмент списка (" + statusWifiListAssembler.size()
+                    + " bytes), жду продолжения");
+            return;
+        }
+        Boolean visible = ssid == null || ssid.isEmpty()
+                ? null : StationWifiList.mentions(assembled, ssid);
         if (visible != null) {
             log("wifiList: «" + ssid + "» " + (visible
                     ? "станция всё ещё видит в своём сканировании"

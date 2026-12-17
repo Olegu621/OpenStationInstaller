@@ -5,9 +5,9 @@ phase 2 APK/IME/HOME` path (gates 23–46, 2026-12-15..17; runs 06:37, 07:49 and
 on 2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
 SELinux permissive chain is not proven on hardware: all three runs ended with
 `openstationd` absent, so `AB_DAEMON`, `AB_PANEL`, `PHASE2_DONE` and `:8080` LISTEN are
-still unobserved. Gates 47–52 are built and checked by host/emulator tests (the latest
-hardware log 10:23 belongs to the gate-46 APK); the gate-52 hardware run is next
-(sections 12–17). The 05:38 run exposed two earlier
+still unobserved. Gates 47–55 are built and checked by host/emulator tests (the latest
+hardware log 10:23 belongs to the gate-46 APK); the gate-55 hardware run is next
+(sections 12–20). The 05:38 run exposed two earlier
 phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
 (fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
 `rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
@@ -735,7 +735,8 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
     returns TC=1 and TCP fallback fails, a UDP client gets the truncated TC response
     instead of SERVFAIL; any UDP response over 512 bytes is truncated with TC=1 by
     `DnsWire.truncate` so the client retries over TCP.
-  - `HotspotShell start`: a 45 s in-process watchdog (`HOTSPOT_TIMEOUT`, exit 3) bounds
+  - `HotspotShell start`: a 40 s in-process watchdog (`HOTSPOT_TIMEOUT`, exit 3; lowered
+    from 45 s by gate 51, below `HotspotController`'s 50 s) bounds
     the privileged helper even if a tethering callback never arrives, so `RootShell`
     timeout cannot leave a late AP start orphaned forever.
 - **Verification**: Gradle `BUILD SUCCESSFUL in 49s` (`work/gate50-build.log`); APK
@@ -850,3 +851,42 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`; in the
   diagnostics `ls -lZ` lines the logs appear as `-rw-r--r--` and `tail` prints the
   early/flags lines instead of an empty section.
+
+## 20. Gate 55: one-button lifecycle, OTA validation, import bounds and BLE status reassembly
+
+- **Why**: the second adversarial review (workflow `e86e8f36`, both reviewers hit the
+  30-minute timeout; findings recovered from transcripts — no P0, three P1s in the
+  AutoSetup/OTA lifecycle) found paths that could lose the automatic continuation, start
+  setup without a foreground service when the Activity was backgrounded, drop the
+  terminal setup result on rotation, leave downloader state stuck on `Throwable`, accept
+  an unknown-length 200 response, copy an unbounded mispicked file, and log a false
+  "ПРОПАЛ" for a split join-time wifiList.
+- **Changes**:
+  - `AutoSetupActivity`: download `onDone` resumes via `maybeResumePendingStart()`
+    (requires ready mode and BLE permissions; `pendingStart` survives until it can
+    start); `OWNER_OTA` stays held until the UI callback runs and `doStart()` takes
+    `OWNER_SETUP` before OTA is released; terminal result stored in static pending
+    fields (`pendingResult*`, `discardPendingResult`) and rendered by
+    `consumeFinishedResult()` on the live or next Activity; cancelled downloader on
+    finish is polled, its slot cleared and reopened Activity refreshed; `doCancel`
+    cleans stale slot and refreshes; import worker catches `Throwable` and resets
+    `importing`/owner.
+  - `OtaDownloader`: whole worker catches `Throwable` so `running` is always cleared and
+    `onError` fires; thread start failure notifies `onError`; `isCancelled()` added;
+    HTTP 200 requires `Content-Length == 883745882` (unknown length is rejected and
+    `.part` deleted).
+  - `OtaRepository.importFrom`: copy aborts once more than `EXPECTED_SIZE` bytes were
+    read; provider `RuntimeException` is wrapped and `.part` deleted; `verifyFile`
+    failure deletes `.part`; free-space precheck counts the existing `.part` blocks.
+  - `BleProvisioner`: join-time status wifiList uses a separate `WifiListAssembler` and
+    only evaluates `StationWifiList.mentions()` on a complete array (fragment logged),
+    so the hardware 512+tail split does not produce a false disappearance message.
+- **Verification**: Gradle `BUILD SUCCESSFUL in 21s` (`work/gate55-build.log`); APK
+  99 495 852 B SHA-256
+  `4927c31f5fc5173604a42a095658911345608f2851e13be760d155d8924f2098`
+  (`Desktop\OpenStationInstaller-1.0.0-gate55.apk`); assets from gate 54 (`os-boot`
+  `47b440ad…`, `phase1.sh` `1549ae03…`, `phase2.sh` `021e4e6b…`); emulator-5556
+  selftest **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate55-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`; BLE may
+  log `wifiList: получен фрагмент списка (...)` and only logs «видит»/«ПРОПАЛ» after the
+  array closes.

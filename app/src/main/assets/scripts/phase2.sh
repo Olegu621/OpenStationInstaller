@@ -176,9 +176,10 @@ panel_listening() {
 }
 say "Проверка openstationd"
 # After the phase-1 reboot, openstation.rc starts os-boot at boot_completed; it must
-# make SELinux permissive before rc_block.sh launches the daemon. The Mali flip can
-# take minutes, while phase 2 can reach this check within the first minute of boot
-# (run 06:37 checked for only 30 s and failed with the daemon still starting).
+# make SELinux permissive before rc_block.sh launches the daemon. Gate 46 bounds
+# each permissive helper attempt to 10 s; the Mali flips can still take minutes,
+# while phase 2 reaches this check within the first minute of boot (run 06:37
+# checked for only 30 s and failed with the daemon still starting).
 say "Ожидание openstationd (до 4 минут после перезагрузки)"
 wait_for 120 2 daemon_running || fail "openstationd не запущен"
 if wait_for 60 1 panel_listening; then

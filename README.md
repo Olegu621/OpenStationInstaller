@@ -55,8 +55,10 @@ OpenStation 2.0.3, кит-набора Station Max, AliceBridge 1.0.21 и раз
   (полей SSID/пароля в UI нет); если прошивка не скачана, кнопка сначала
   скачивает её и сама продолжает настройку.
 - **Установка** (`InstallerEngine`, существовавший): ADB-хост, эксплойт
-  root-bridge/permissive (0921, ядро 4.9.113), фаза 1 (rc_local с автозапуском
-  `openstationd` и ADB-сторожем), ребут, фаза 2 (OpenStation 2.0.3).
+  root-bridge/permissive (0921, ядро 4.9.113), фаза 1 (персистентная `/odm`-цепочка
+  холодной загрузки: init-rc → `/odm/bin/os-boot` → permissive → `os_boot.sh` /
+  `rc_block.sh` с автозапуском `openstationd` и ADB-сторожем), ребут, фаза 2
+  (OpenStation 2.0.3).
 - **Самотест на устройстве** (`DeviceSelfTestActivity`): BLE-кодек (TLV
   golden-векторы), DNS, маршруты Quasar, OTA Range и проверка цепочки
   сертификатов против `root-aaa.pem`; запуск
@@ -69,7 +71,7 @@ D:\Android\claude-ds\env.cmd
 start /low /wait /b gradle --console=plain -q :app:assembleDebug
 ```
 
-APK: `app/build/outputs/apk/debug/app-debug.apk` (~98 МБ, бо́льшая часть — ассеты
+APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая часть — ассеты
 Алисы/эксплойта).
 
 ## Порядок работы на железе
@@ -710,6 +712,52 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~98 МБ, бо́льшая ч�
   `a9d210735876af1d5ede8480a6cecf18d9dbbada004ed9b8ffe62297b6c37909`,
   копия на рабочем столе — `OpenStationInstaller-1.0.0-gate45.apk`; лог сборки
   `work/gate45-build.log`.
+- Gate 46 (2026-12-17, холодная загрузка: permissive в shell-домене и ранний лог):
+  лог 07:49 (прогон gate 45) — фаза 1 завершилась кодом 0 в 07:43:43, станция
+  загрузилась, фаза 2 установила `OpenStationIME` и `OpenStationLauncher`
+  (`Success`), выбрала IME и запустила HOME (`Status: ok`) — лаунчер на экране
+  открылся, — но после полного 4-минутного ожидания `openstationd` снова не
+  запустился. Диагностика показала `ENF=Enforcing`, `BOOT=1`, пустые
+  `OSBOOT_SVC/PID/DAEMON_PID`; файлы цепочки на месте (`/odm/bin/os-boot`
+  существует с меткой `adbd_exec` — из AVC в logcat; `ls` из shell получает
+  Permission denied), а `$DATA/os-boot.log` и `$DATA/boot.log` отсутствуют.
+  Холодная цепочка не перевела SELinux в permissive, и старый `os-boot` не
+  оставил следов: его лог писался в `/data/local/openstation/os-boot.log`
+  (`system_data_file`), недоступный adbd-домену при Enforcing. Сам сервис
+  `openstation.rc` запускает `/odm/bin/os-boot` с меткой `adbd_exec` → домен
+  `adbd`; старый `os-boot` делал прямой `execve("/odm/bin/permissive")` в
+  этом домене. Кит запускает permissive через `/system/bin/sh`
+  (adbd→shell по `domain_auto_trans(adbd, shell_exec, shell)`) — в домене, где
+  фаза 1 уже успешно переключала SELinux; AOSP-политика adbd отличается от
+  shell (у adbd есть `rx_file_perms` на `system_file`, т.е. сам exec разрешён,
+  поэтому точный отказ — `/dev/mali0`, `/cache`-проба, capability/иной ресурс —
+  до раннего лога не доказан). Правки gate 46 одновременно чинят домен и дают
+  диагностику: `tools/os_boot.c` открывает ранний лог `/data/local/tmp/os-boot.log`
+  (`shell_data_file`, доступен adbd и при Enforcing), пишет uid/ctx/enforce,
+  `mali_waits`, начало/конец каждой попытки и вывод permissive, ошибки exec;
+  permissive запускается через `/system/bin/sh -c '... exec "$0" "$@"'` в
+  shell-домене (14 × `esc-flip` + 10 × `esc-permissive` как раньше); каждый
+  вызов ограничен 10 с, после SIGTERM через 2 с — SIGKILL (зависание Mali-ioctl
+  не держит цепочку дольше 4-минутного ожидания фазы 2); без permissive
+  boot-скрипт не запускается (`boot_script=skipped reason=not_permissive`),
+  лог открывается с `O_CLOEXEC|O_NOFOLLOW`, файловые дескрипторы ≥ 3; итоговый
+  `$DATA/os-boot.log` сохраняется, в заголовке — путь раннего лога. Диагностика
+  фазы 2 (выделена в `InstallerEngine.phase2DiagnosticsCommand()`) читает ранний
+  лог (30 строк), `$DATA/os-boot.log`, `boot.log`, контексты каталогов, mtime
+  раннего лога в `ls -lZ` и `logcat -t 400`. `phase1.sh` перед reboot удаляет
+  старые `/data/local/tmp/os-boot.log`, `$DATA/os-boot.log`, `$DATA/boot.log`,
+  чтобы диагностика не приняла прошлый лог за текущую загрузку. Самотест APK на
+  `emulator-5556`: **100 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate46-selftest.log`); новые проверки gate 46: ранний лог и
+  permissive через `/system/bin/sh`, `openstation.rc: start os-boot после restart
+  adbd`, таймаут permissive и SIGKILL, диагностика фазы 2, очистка старых логов
+  перед reboot; `checks/phase2_apps.sh` — 34 сценария PASS + `Phase2Result: 16
+  checks passed`; `SetupResultText` — 7 checks passed; `sh -n` всех 4 скриптов —
+  exit 0; `boot/os-boot` 696 736 Б, SHA-256
+  `cba401dc94b7eb6db583bca3bdc9fe88647b6cc3c86f471dd5fcf81f44461f59`; сборка
+  `BUILD SUCCESSFUL in 54s`, лог `work/gate46-build.log`; APK 99 141 066 Б,
+  SHA-256 `f1c3d49a0ef98404ded37043cab1f5c21c732312b14042434f00e98bb7e00820`,
+  копия — `OpenStationInstaller-1.0.0-gate46.apk`.
 - На реальном железе (Station Max) end-to-end ещё не проверялось — протокол в
   `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на железе до 0921 + ADB +
   доставленного эксплойта; gate 25 дошёл до root + permissive и 56 МБ передач;
@@ -721,8 +769,14 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~98 МБ, бо́льшая ч�
   станции; исправлено в gate 44). 17.12 06:37 (gate 44) — первый прогон,
   дошедший до фазы 2: APK установились, IME и HOME выбраны, но `openstationd`
   не ответил в течение 30 с (исправляется ожиданием и диагностикой gate 45).
-  Подтверждения `AB_DAEMON`, `PHASE2_DONE` и порта `:8080` на железе ещё не
-  получено. Отдельно:
+  17.12 07:49 (gate 45 APK) — фаза 2 установила APK, лаунчер открылся, но и через
+  4 минуты `openstationd` не появился: диагностика показала `ENF=Enforcing` и
+  отсутствие логов `os-boot`. Gate 46 запускает permissive через `/system/bin/sh`
+  (в проверенном shell-домене), ограничивает каждый вызов 10 с с SIGKILL и пишет
+  ранний лог `/data/local/tmp/os-boot.log`, который на следующем прогоне покажет
+  точную причину, если переключение снова не удастся. Подтверждения
+  `AB_DAEMON`, `PHASE2_DONE` и порта `:8080` на железе ещё не получено; нужен
+  прогон gate 46 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

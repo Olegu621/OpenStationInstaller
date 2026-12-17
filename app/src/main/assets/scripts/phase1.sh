@@ -486,9 +486,12 @@ sh -n "$DATA/os_boot.sh" || die "синтаксис os_boot.sh не прошёл
 # dm-verity: правка rc_local.sh «не работает на 0921 — read-only + dm-verity»
 # (work/recon/from_flasher/README.md:152, НОВЫЕ-МЕТОДЫ.md:387), а проба записи
 # выше может «успевать» из page cache — прогон 05:38 именно так выбрал /vendor,
-# хотя рядом записи в /vendor уже падали. Холодный автозапуск кита
-# (/odm/etc/init/openstation.rc -> /odm/bin/os-boot -> os_boot.sh) проверен на
-# железе и используется на каждом прогоне. VENDOR_RW остаётся только для
+# хотя рядом записи в /vendor уже падали. Схема холодного автозапуска взята из
+# кита (rootd.rc -> /odm/bin/rootd в adbd-домене; permissive он запускает через
+# /system/bin/sh, чтобы попасть в shell-домен, где эксплойт проверен). Наш
+# os-boot с gate 46 делает то же самое: открывает ранний лог
+# /data/local/tmp/os-boot.log (shell_data_file доступен adbd и при Enforcing)
+# и запускает permissive через /system/bin/sh; VENDOR_RW остаётся только для
 # best-effort правки аудио выше.
 say "Персистентность: /odm (rc_local на 0921 не сохраняется)"
 VENDOR_RC_PERSIST=0
@@ -986,6 +989,9 @@ fi
 chown -R 0:0 "$DATA" 2>/dev/null || true
 chmod 755 "$DATA" 2>/dev/null || true
 chmod 644 "$DATA/install-phase1.log" 2>/dev/null || true
+# Drop boot-chain logs from the previous boot so gate-46 diagnostics can never
+# mistake a stale os-boot.log for output of the boot that phase 2 is checking.
+rm -f /data/local/tmp/os-boot.log "$DATA/os-boot.log" "$DATA/boot.log" 2>/dev/null || true
 # Durable success marker: the wrapper's exit file is written just before reboot;
 # on run 05:40 it vanished during the reboot while phase 1 had already succeeded.
 printf 'PHASE1_DONE=1\n' > "$DATA/phase1.state" 2>/dev/null || true

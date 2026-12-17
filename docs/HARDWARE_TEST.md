@@ -1,13 +1,17 @@
 # Hardware test protocol — factory reset → 0921 → ADB → root → OpenStation
 
-Status: hardware-tested through the `0921 → ADB → root → payload → phase-1 launch` path
-(gates 23–27c, 2026-12-15). The 05:38 run exposed two last phase-1 blockers: a bare
-`setprop persist.adb.tcp.port` rejected for the shell caller (fixed by gates 28–29) and
-a false-positive `/vendor` write probe that selected the `rc_local.sh` boot hook, which
-does not survive a reboot on 0921 (fixed by gate 32 — persistence is always the
-kit-proven `/odm` chain). Gate 31 makes the post-reboot ADB follow the kit's proven
-`restart adbd`; gate 32 also drops a stale `pause_usb_guard` at boot. The next run uses
-the gate-32 expectations in section 7 to verify the end-to-end finish.
+Status: hardware-tested through the `0921 → ADB → root → payload → phase 1 → reboot →
+phase 2 APK/IME/HOME` path (gates 23–27c, 2026-12-15; runs 06:37 and 07:49 on
+2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
+SELinux permissive chain is not yet proven on hardware: runs 06:37/07:49 ended with
+`openstationd` absent, so `AB_DAEMON`, `PHASE2_DONE` and `:8080` LISTEN are still
+unobserved; gate 46 is the next run (section 11). The 05:38 run exposed two earlier
+phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
+(fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
+`rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
+persistence is always the kit-proven `/odm` chain). Gate 31 makes the post-reboot ADB
+follow the kit's proven `restart adbd`; gate 32 also drops a stale `pause_usb_guard`
+at boot.
 Everything below follows the verified kit flows in
 `work/re/extracted/station-max/max-tutorial-kit` (README, AI-HANDOFF.md, hybrid/ADB-GUIDE.md)
 and the recovered BLE protocol in `docs/PIPELINE_RECON.md`.
@@ -473,3 +477,88 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   - `OSBOOT_SVC=stopped`, no pid, no `os-boot.log` — `start os-boot` did not run or
     the binary failed before logging; check the rc label/context and init logs in
     the `logcat` block.
+
+## 11. Gate 46: cold-boot permissive must run in the shell domain and leave an early log
+
+- **Why** (run 17.12 07:49, gate 45 APK): after the phase-1 reboot the launcher
+  installed and opened on screen (`OpenStationLauncher`, `Status: ok`), but phase 2's
+  now 4-minute wait still ended with `[phase2][ERROR] openstationd не запущен`.
+  The diagnostic block showed `ENF=Enforcing`, `BOOT=1`, empty
+  `OSBOOT_SVC/PID/DAEMON_PID`, no `$DATA/os-boot.log` and no `$DATA/boot.log`.
+  The files were present: `/odm/bin/os-boot` exists with context `adbd_exec` (the
+  logcat AVC for the shell's `ls` names that context), `/odm/bin/permissive` is
+  `system_file`, `/odm/etc/init/openstation.rc` is `vendor_configs_file`.
+- **What is proven and what is hypothesis**: proven — SELinux stayed Enforcing,
+  the old `os-boot` produced no log in `$DATA/os-boot.log` (the adbd domain has
+  no write access to `system_data_file` while Enforcing), and the files/labels are
+  in place. Hypothesis — the flip failed because the gate-45 `os_boot.c` ran
+  `/odm/bin/permissive` directly in the `adbd` domain instead of the `shell`
+  domain where phase 1 proved it. Note: AOSP `private/adbd.te` grants
+  `rx_file_perms` on `system_file` (`rx_file_perms = r_file_perms x_file_perms`,
+  and `x_file_perms` includes `execute execute_no_trans`), so an exec-permission
+  denial is **not** proven; adbd and shell differ on other resources (for example
+  `/cache` probe access, capabilities/ptrace, vendor-labeled `/dev/mali0`). The
+  kit's rootd invokes `/odm/bin/permissive esc-permissive` through
+  `/system/bin/sh`, which transitions `adbd` → `shell` via
+  `domain_auto_trans(adbd, shell_exec, shell)`. Gate 46 does the same and, more
+  importantly, captures the helper's own output in the early log so the next run
+  will show the exact failure if it repeats.
+- **New behaviour** (`tools/os_boot.c`):
+  - opens an early log `/data/local/tmp/os-boot.log` (`shell_data_file`, writable
+    from `adbd` even under Enforcing) at start; records `pid`, `uid`, `enforce`,
+    `ctx`, `mali_waits`, every permissive attempt's begin/end mode and exit or
+    signal, the child's own output, `enforce` after each attempt, boot-script
+    access and exec errors;
+  - runs permissive through `/system/bin/sh -c 'echo ...; exec "$0" "$@"'
+    /odm/bin/permissive <args>` so it runs in the `shell` domain where phase 1
+    proved the flip (14 × `esc-flip 0x291352c 1 0`, then 10 × `esc-permissive`);
+  - bounds every permissive helper attempt to 10 s (the kit's rootd uses the same
+    per-attempt timeout), sends SIGTERM and escalates to SIGKILL after 2 s; logs
+    `timed out after 10s` / `still alive after SIGTERM; SIGKILL` into the early log,
+    and sets the child process group before exec so a wrapper shell cannot escape;
+  - opens logs with `O_CLOEXEC | O_NOFOLLOW` and file descriptors ≥ 3, resets
+    SIGPIPE in children, and fails closed: if permissive did not succeed it logs
+    `boot_script=skipped reason=not_permissive` and exits 1 without running the
+    boot script; after permissive it waits at most 30 s for the script and records
+    the child's exit/signal status in the early log;
+  - after permissive succeeds, opens `$DATA/os-boot.log` as before with a header
+    naming the early log, and starts `/system/bin/sh $DATA/os_boot.sh`;
+  - `phase1.sh` removes `/data/local/tmp/os-boot.log`, `$DATA/os-boot.log` and
+    `$DATA/boot.log` immediately before its final `sync`/reboot so diagnostics can
+    never read a stale log from the previous boot;
+  - `InstallerEngine.phase2DiagnosticsCommand()` (extracted static method) tails
+    the early log (30 lines) and `$DATA/os-boot.log` (12 lines), prints directory
+    contexts and `ls -lZ` of `/data/local/tmp/os-boot.log`, and uses
+    `logcat -d -t 400` with the same filter (tail 20).
+- **Expected proof on hardware**: `getenforce` becomes `Permissive`; early log
+  contains `start ... ctx=u:r:adbd:s0`, an attempt with
+  `sh ... ctx=u:r:shell:s0`, a `RESULT: FLIP OK ... enforce=0` line,
+  `permissive ok flips=<N>`, `boot_script=readable`; `pidof openstationd` returns a
+  pid, phase 2 reports `AB_DAEMON=<pid>`, `PHASE2_DONE`, `Порт :8080 слушает`.
+- **Reading the new diagnostics**:
+  - early log missing — `openstation.rc` was not parsed or `start os-boot` did not
+    execute (check `ls -ldZ /odm/etc/init`, init logcat lines and whether
+    `openstation.rc` is 253 bytes with mode 644);
+  - early log has `start` but no `attempt=` lines — look at `mali_waits` (up to 90 s
+    waiting for `/dev/mali0`) or an early exit;
+  - `permissive ... exit=126/127` or `execve ... failed` — shell transition/exec
+    failure; `sh uid=... ctx=...` shows which domain the wrapper reached;
+  - `timed out after 10s` / `still alive after SIGTERM; SIGKILL` — the helper hung
+    (likely a Mali ioctl race); the chain continued to the next attempt instead of
+    stalling; if all 24 attempts time out, look for `RESULT:`/AVC evidence;
+  - `RESULT:` lines show a Mali failure and `enforce=Enforcing` after all 24
+    attempts — the flip itself failed; keep the permissive output and AVC lines
+    (this is the evidence that distinguishes a resource denial from a Mali race);
+  - `boot_script=skipped reason=not_permissive` — fail-closed path: permissive
+    failed, so `os_boot.sh` was deliberately not run;
+  - `permissive=1` but `boot_script=unreachable` or daemon still absent — inspect
+    `$DATA/boot.log`, `rc_block.sh` mounts and the daemon pid (a missing
+    `/data/local/tmp/os-boot.log` on gate 46 means `os-boot` never started; a stale
+    log from the previous boot is impossible because phase 1 deletes it before
+    rebooting).
+- **Caveat about the old diagnostic lines**: `OSBOOT_SVC=` is empty when shell's
+  `getprop init.svc.os-boot` is denied (`init_svc_prop`) and
+  `ls /odm/bin/os-boot` is Permission denied for `shell` because the file is
+  `adbd_exec`; neither proves the service or file is absent. The early log at
+  `/data/local/tmp/os-boot.log` is the authoritative indicator of whether
+  `os-boot` started.

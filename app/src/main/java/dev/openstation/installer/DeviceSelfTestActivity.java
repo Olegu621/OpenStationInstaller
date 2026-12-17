@@ -348,6 +348,15 @@ public final class DeviceSelfTestActivity extends Activity {
         check("boot/os-boot: esc-flip 0x291352c и esc-permissive",
                 bootText.contains("0x291352c") && bootText.contains("esc-permissive"),
                 "missing 0x291352c/esc-permissive");
+        check("boot/os-boot: ранний лог /data/local/tmp и permissive через /system/bin/sh",
+                bootText.contains("/data/local/tmp/os-boot.log")
+                        && bootText.contains("exec \"$0\" \"$@\""),
+                "missing early log or shell-domain permissive wrapper");
+        check("boot/os-boot: таймаут permissive и SIGKILL для зависшего помощника",
+                bootText.contains("timed out after")
+                        && bootText.contains("SIGKILL")
+                        && bootText.contains("skipped reason=not_permissive"),
+                "os-boot lacks a bounded permissive timeout or fail-closed gate");
 
         byte[] perm = readAssetAll("exploit/permissive");
         String permHash = sha256Hex(perm);
@@ -492,6 +501,19 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p2.contains("Ожидание openstationd (до 4 минут"),
                 "phase2.sh waits too little for openstationd after cold boot");
 
+        String diag = InstallerEngine.phase2DiagnosticsCommand();
+        check("диагностика фазы 2: состояние цепочки и ранний лог os-boot",
+                diag.contains("getenforce")
+                        && diag.contains("/data/local/tmp/os-boot.log")
+                        && diag.contains("ls -lZ /odm/bin/os-boot")
+                        && diag.contains("logcat -d -t 400")
+                        && diag.contains("--- end ---"),
+                "phase2 diagnostics must read the early os-boot log and chain state");
+
+        check("phase1.sh: чистит старые логи холодной загрузки перед reboot",
+                p1.contains("rm -f /data/local/tmp/os-boot.log \"$DATA/os-boot.log\" \"$DATA/boot.log\""),
+                "phase1.sh leaves stale os-boot logs for the next boot");
+
         // The ADB key must travel as a file: inlining the ~500-byte key into a
         // RootBridge command failed with "Команда root-bridge слишком длинная" and
         // the station never received the key at all (run 04:34).
@@ -548,6 +570,9 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p1.indexOf("setprop service.adb.tcp.port 5555")
                         < p1.indexOf("\n    restart adbd\n"),
                 "openstation.rc does not restart adbd after setting the TCP port");
+        check("openstation.rc: start os-boot после restart adbd",
+                p1.contains("\n    restart adbd\n    start os-boot\n"),
+                "openstation.rc lost start os-boot after restart adbd");
     }
 
     private static int countLines(String text, String exact) {

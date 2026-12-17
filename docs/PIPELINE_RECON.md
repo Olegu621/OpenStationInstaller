@@ -85,8 +85,8 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 | 4. Offer 0921 | `OtaProvider` serving official ZIP | Official URL + hash known; 884 MB cannot be bundled in APK — download/cache or user-supplied file needed |
 | 5. ADB activation | `AdbActivator`: wait for TCP 5555, probe uid | Quasar config fields documented; raw ADB client exists |
 | 6. Root | `RootInstaller`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; hardware check pending |
-| 7. Persistence | `Persistence`: rootd/rc or our `rc_block.sh` + ADB guard | "Autoroot" still needs a precise definition from evidence |
-| 8. OpenStation | existing `InstallerEngine.install` phase1/phase2 | Built and self-tested transport; hardware run pending |
+| 7. Persistence | `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` → `os_boot.sh` / `rc_block.sh` + ADB guard | Gate 32 moved persistence to `/odm`; gate 46 adds the early log and shell-domain permissive (hardware proof pending) |
+| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49); `AB_DAEMON`/`PHASE2_DONE` proof pending gate 46 hardware run |
 
 ## BLE provisioning protocol — VERIFIED (2026-12-13)
 
@@ -449,7 +449,7 @@ Re-checking the native dispatch against the official-app bytecode exposed an err
 - `LocalDnsServer`: UDP+TCP, exact + suffix hijack, A→answerIp, AAAA/other→NOERROR empty, upstream forward with TCP retry on truncation/timeout.
 - `QuasarServer`: Range/206 with `Accept-Ranges`, 416 handling, streaming from `OtaRepository.open(offset)`.
 - Phone-root mechanics confirmed: AliceBridge root mode = `su -c` (`RootShell.run`), i.e. requires a rooted phone; Shizuku is the unrooted path. `HotspotShell` = `app_process` privileged helper.
-- Existing `InstallerEngine.install()` already performs: probe → root via bundled exploit (only on 0921/kernel 4.9.113/SDK 28/boot id) → permissive → ADB key publish → payload push → `os_phase1.sh` (writes `vendor` `rc_local.sh` block = persistent ADB guard + `openstationd` autostart) → reboot → `os_phase2.sh` → "OpenStation 2.0.3". So (d) autoroot is covered by phase1's rc_local block; orchestrator only has to call it after 0921 is detected.
+- Existing `InstallerEngine.install()` already performs: probe → root via bundled exploit (only on 0921/kernel 4.9.113/SDK 28/boot id) → permissive → ADB key publish → payload push → `os_phase1.sh` (on 0921 since gate 32: `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` → `os_boot.sh`, persistent ADB guard + `openstationd` autostart; older note below about `rc_local.sh` is historical gate 32) → reboot → `os_phase2.sh` → "OpenStation 2.0.3".
   - Gate 32 (2026-12-15) makes the `rc_local.sh` part historical. On 0921 `/vendor` is dm-verity-protected; the flasher's own recon says the `rc_local.sh` boot hook "не работает на 0921 — раздел read-only + dm-verity; запись ломается или откатывается" (`work/recon/from_flasher/README.md:152`, `НОВЫЕ-МЕТОДЫ.md:387`), while `probe_vendor_rw` can still "succeed" because the probe write sits in page cache. The 05:38 log took exactly that `/vendor` branch (`Внедрение автозапуска openstationd в /vendor/bin/rc_local.sh`) and its `/vendor` audio writes failed in the same run — so the station got no durable boot hook. `phase1.sh` now sets `VENDOR_RC_PERSIST=0` and always installs the kit-proven `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` → `os_boot.sh` chain; `VENDOR_RW` gates only the best-effort audio patch. In the same gate, `rc_block.sh` drops a stale `pause_usb_guard` when it is sourced at boot: a phase 1 that died between its `touch` and its own `rm` would otherwise pause the ADB guard on every boot, leaving a station whose adbd came up USB-only without TCP ADB and no way to re-run the installer without USB.
 
 ### Emulator verification (API 28, x86_64, 2026-12-13 20:0x)

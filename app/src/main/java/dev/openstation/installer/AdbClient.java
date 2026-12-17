@@ -552,6 +552,12 @@ final class AdbClient implements Closeable {
         }
     }
 
+    static final class SyncFailureException extends IOException {
+        SyncFailureException(String message) {
+            super(message);
+        }
+    }
+
     private final class SyncReader {
         private final Channel ch;
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -572,7 +578,7 @@ final class AdbClient implements Closeable {
             }
             if ("FAIL".equals(id)) {
                 String message = new String(readExact(Math.max(0, length)), StandardCharsets.UTF_8);
-                throw new IOException("ADB sync: " + message);
+                throw new SyncFailureException("ADB sync: " + message);
             }
             throw new IOException("ADB sync: неожиданный ответ " + id);
         }

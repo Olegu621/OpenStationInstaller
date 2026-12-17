@@ -682,3 +682,42 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate48-selftest.log`).
   APK zip assets matched source (`os-boot` 697 824 B, `phase1.sh` 48 831 B,
   `phase2.sh` 9 620 B).
+
+## 14. Gate 49: delivery integrity, lifecycle tokens and OTA edge cases
+
+- **Status**: still no hardware run after gate 46 (latest log 10:23). Gate 49 supersedes
+  the gate-48 APK; run `OpenStationInstaller-1.0.0-gate49.apk` on a factory-reset station.
+- **Changes**:
+  - Delivery integrity: `InstallerEngine.pushAssetsResilient` re-hashes every file on the
+    station after the last byte (strict `sha256sum`; a shell failure aborts instead of
+    returning an empty map); `pushScripts` verifies `P1/P2/RB/OB/OP` and the pushed ADB
+    key file hash before continuing; `pushPhase2Files` verifies `os_phase2.sh`.
+    `AdbClient.SyncFailureException` marks deterministic sync `FAIL` replies as
+    non-retryable; reconnected clients are closed on any `Throwable`.
+  - Phase 1: `chcon shell_data_file` on `$DATA/os_probe.sh` is fatal on failure, so the
+    probe cannot fail silently under Enforcing before the permissive flip.
+  - Lifecycle: `KeepAliveService.uniqueOwner()` gives every manual operation its own FGS
+    owner token (`manual:<nanoTime>`); `MainActivity` captures the token per worker and
+    `onDestroy` releases only that token, so a stale worker cannot stop a newer run's
+    foreground service. `SetupOrchestrator.waitBleJoin` calls `checkShizukuAlive`;
+    Shizuku cleanup waits up to 90 s. `AutoSetupActivity` polls `refreshOtaState()`
+    until a cancelled OTA worker really stops, and resumes `pendingStart` after Activity
+    recreation when the firmware became ready while no listener was attached.
+  - `HotspotShell` (root SoftAP builder) applies reflective
+    `setClientControlByUserEnabled(false)` and `setAutoShutdownEnabled(false)` when the
+    OEM builder exposes them, matching the Shizuku path.
+- **Verification**: `dash -n` all scripts rc 0; `SetupResultText` 7 checks;
+  `checks/phase2_apps.sh` 34 scenarios PASS + `Phase2Result: 20 checks passed`
+  (`work/gate49-phase2.log`); Gradle `BUILD SUCCESSFUL in 30s`
+  (`work/gate49b-build.log`); APK 99 289 499 B, SHA-256
+  `ad6ec7dffe55b10532a88b27a1a5442f6d4f0c2ae9f45389d6bb8de6b5dd72fe`
+  (`Desktop\OpenStationInstaller-1.0.0-gate49.apk`); asset hashes in APK match source:
+  `boot/os-boot` 697 824 B `557d7337…`, `phase1.sh` 48 860 B `3fe6f7f2…`,
+  `phase2.sh` 9 620 B `b6af9b0f…`; emulator-5556 selftest **99 PASS / 0 FAIL**,
+  `SELFTEST RESULT: PASS` (`work/gate49-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–13 — `Permissive`, early
+  `/data/local/tmp/os-boot.log` (`start … ctx=u:r:adbd:s0`, `sh … ctx=u:r:shell:s0`,
+  `RESULT: FLIP OK … enforce=0`, `permissive ok flips=N`, `boot_script=readable`),
+  `/data/local/tmp/os_probe.log`, `AB_DAEMON`, `PHASE2_DONE`, `Порт :8080 слушает`,
+  running `openstationd`. New gate-49 failure markers: `SHA-256 не совпал`,
+  `os_phase2.sh на станции повреждён`, `chcon os_probe.sh не выполнен`.

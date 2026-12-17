@@ -1410,6 +1410,8 @@ final class InstallerEngine {
             throw new IOException("Повреждён встроенный exploit/permissive");
         }
         byte[] phase1 = readAsset("scripts/phase1.sh");
+        byte[] phase2 = readAsset("scripts/phase2.sh");
+        byte[] rcBlock = readAsset("scripts/rc_block.sh");
         byte[] phase1Bytes = new String(phase1, "UTF-8")
                 .replace("\r\n", "\n")
                 .replace("\r", "")
@@ -1417,16 +1419,22 @@ final class InstallerEngine {
                 .replace("__OS_BOOT_SHA__", HASH_OS_BOOT)
                 .replace("__PERM_SHA__", HASH_PERMISSIVE)
                 .getBytes("UTF-8");
+        String adbPub = crypto.publicKeyString();
+        final byte[] adbKeyBytes = (adbPub != null && !adbPub.isEmpty())
+                ? (adbPub + "\n").getBytes("UTF-8") : null;
+        final String p1Hash = sha256(phase1Bytes);
+        final String p2Hash = sha256(phase2);
+        final String rcHash = sha256(rcBlock);
+        final String adbKeyHash = adbKeyBytes == null ? null : sha256(adbKeyBytes);
         return runWithPushReconnect(ip, adb, expectedBoot, client -> {
             client.pushBytes(phase1Bytes, TMP + "/os_phase1.sh", null);
-            pushText(client, "scripts/phase2.sh", TMP + "/os_phase2.sh", null, null);
-            pushText(client, "scripts/rc_block.sh", TMP + "/os_rc_block.sh", null, null);
+            client.pushBytes(phase2, TMP + "/os_phase2.sh", null);
+            client.pushBytes(rcBlock, TMP + "/os_rc_block.sh", null);
             // phase1.sh возвращает этот ключ в /data/misc/adb/adb_keys перед перезапуском
             // system_server: adbd читает список ключей только при старте сервиса, и прогон
             // 01:25 закончился запросом авторизации ADB уже после старта фазы 1.
-            String adbPub = crypto.publicKeyString();
-            if (adbPub != null && !adbPub.isEmpty()) {
-                client.pushBytes((adbPub + "\n").getBytes("UTF-8"), TMP + "/os_adb_key.txt", null);
+            if (adbKeyBytes != null) {
+                client.pushBytes(adbKeyBytes, TMP + "/os_adb_key.txt", null);
             } else {
                 log.log("ВНИМАНИЕ: публичный ключ ADB пуст — phase 1 не сможет вернуть его на станции");
             }
@@ -1436,16 +1444,25 @@ final class InstallerEngine {
                     "chmod 755 " + TMP + "/os_phase1.sh " + TMP + "/os_phase2.sh "
                             + TMP + "/os_rc_block.sh " + TMP + "/os_boot " + TMP + "/os_permissive; "
                             + "chmod 644 " + TMP + "/os_adb_key.txt 2>/dev/null || true; "
+                            + "echo P1=$(sha256sum " + TMP + "/os_phase1.sh | cut -d' ' -f1); "
+                            + "echo P2=$(sha256sum " + TMP + "/os_phase2.sh | cut -d' ' -f1); "
+                            + "echo RB=$(sha256sum " + TMP + "/os_rc_block.sh | cut -d' ' -f1); "
                             + "echo OB=$(sha256sum " + TMP + "/os_boot | cut -d' ' -f1); "
                             + "echo OP=$(sha256sum " + TMP + "/os_permissive | cut -d' ' -f1); "
-                            + "test -s " + TMP + "/os_adb_key.txt && echo AKF=1 || echo AKF=0", 30);
-            if (!r.ok() || !r.stdout.contains("OB=" + HASH_OS_BOOT)
+                            + "test -s " + TMP + "/os_adb_key.txt && echo AK=$(sha256sum "
+                            + TMP + "/os_adb_key.txt | cut -d' ' -f1) || echo AKF=0", 60);
+            if (!r.ok() || !r.stdout.contains("P1=" + p1Hash)
+                    || !r.stdout.contains("P2=" + p2Hash)
+                    || !r.stdout.contains("RB=" + rcHash)
+                    || !r.stdout.contains("OB=" + HASH_OS_BOOT)
                     || !r.stdout.contains("OP=" + HASH_PERMISSIVE)) {
-                throw new IOException("Ошибка подготовки скриптов/boot-компонентов: "
+                throw new IOException("Ошибка подготовки скриптов/boot-компонентов (SHA-256 не совпал): "
                         + (r.stderr + " " + r.stdout).trim());
             }
-            if (!r.stdout.contains("AKF=1")) {
-                log.log("ВНИМАНИЕ: " + TMP + "/os_adb_key.txt не доставлен — phase 1 не сможет вернуть ключ ADB");
+            if (adbKeyBytes == null) {
+                // No key was generated; phase 1 will warn and keep the existing key.
+            } else if (!r.stdout.contains("AK=" + adbKeyHash)) {
+                throw new IOException("Публичный ключ ADB не доставлен на станцию (os_adb_key.txt)");
             }
         });
     }
@@ -1456,9 +1473,17 @@ final class InstallerEngine {
         apks.add(new String[]{"firmware/OpenStationIME.apk", TMP + "/OpenStationIME.apk"});
         apks.add(new String[]{"firmware/OpenStationLauncher.apk", TMP + "/OpenStationLauncher.apk"});
         AdbClient cur = pushAssetsResilient(ip, adb2, expectedBoot, apks, null, 0, 0);
+        final byte[] p2 = readAsset("scripts/phase2.sh");
+        final String p2Hash = sha256(p2);
         // The script is read by /system/bin/sh, so no separate chmod shell is needed.
-        return runWithPushReconnect(ip, cur, expectedBoot, client ->
-                pushText(client, "scripts/phase2.sh", TMP + "/os_phase2.sh", null, null));
+        return runWithPushReconnect(ip, cur, expectedBoot, client -> {
+            client.pushBytes(p2, TMP + "/os_phase2.sh", null);
+            AdbClient.ShellResult r = client.shell(
+                    "sha256sum " + TMP + "/os_phase2.sh | cut -d' ' -f1", 30);
+            if (!r.ok() || !r.stdout.contains(p2Hash)) {
+                throw new IOException("os_phase2.sh на станции повреждён после передачи");
+            }
+        });
     }
 
     private interface AdbAction {
@@ -1529,6 +1554,9 @@ final class InstallerEngine {
                         remoteHashes.put(remotePath, hashes[i]);
                         committed += fileLen;
                     } catch (IOException e) {
+                        if (e instanceof AdbClient.SyncFailureException) {
+                            throw e;
+                        }
                         if (cancelled.get() || attempt >= PUSH_MAX_ATTEMPTS) {
                             throw e;
                         }
@@ -1565,6 +1593,15 @@ final class InstallerEngine {
                     }
                 }
                 if (!interruptedByIo) {
+                    // Never report a delivered payload from a locally assumed hash: ask
+                    // the station to hash every file after the last byte landed.
+                    Map<String, String> verified = queryRemoteSha256sStrict(cur, files);
+                    for (int i = 0; i < count; i++) {
+                        if (!hashes[i].equalsIgnoreCase(verified.get(files.get(i)[1]))) {
+                            throw new IOException("Файл " + files.get(i)[1]
+                                    + " на станции повреждён после передачи (SHA-256 не совпал)");
+                        }
+                    }
                     return cur;
                 }
             }
@@ -1596,6 +1633,12 @@ final class InstallerEngine {
                 }
                 throw e;
             } catch (IOException e) {
+                if (e instanceof AdbClient.SyncFailureException) {
+                    if (cur != null && cur != initialAdb) {
+                        closeQuietly(cur);
+                    }
+                    throw e;
+                }
                 if (cancelled.get() || attempt >= PUSH_MAX_ATTEMPTS) {
                     if (cur != null && cur != initialAdb) {
                         closeQuietly(cur);
@@ -1608,6 +1651,17 @@ final class InstallerEngine {
                 closeQuietly(cur);
                 cur = null;
                 sleepInterruptibly(delayMs);
+            } catch (Throwable t) {
+                if (cur != null && cur != initialAdb) {
+                    closeQuietly(cur);
+                }
+                if (t instanceof Exception) {
+                    throw (Exception) t;
+                }
+                if (t instanceof Error) {
+                    throw (Error) t;
+                }
+                throw new IOException("ADB-операция прервана: " + t);
             }
         }
     }
@@ -1701,6 +1755,26 @@ final class InstallerEngine {
             }
         }
         return out;
+    }
+
+    private Map<String, String> queryRemoteSha256sStrict(AdbClient adb, List<String[]> files)
+            throws IOException {
+        StringBuilder cmd = new StringBuilder();
+        for (String[] f : files) {
+            cmd.append("[ -f ").append(f[1]).append(" ] && sha256sum ")
+                    .append(f[1]).append("; ");
+        }
+        AdbClient.ShellResult r;
+        try {
+            r = adb.shell(cmd.toString(), 60);
+        } catch (Exception e) {
+            throw new IOException("Не удалось проверить SHA-256 на станции: " + brief(e), e);
+        }
+        if (r == null || !r.ok()) {
+            throw new IOException("sha256sum на станции завершился ошибкой: "
+                    + (r == null ? "нет ответа" : (r.stderr + " " + r.stdout).trim()));
+        }
+        return parseSha256Lines(r.stdout);
     }
 
     static int pushRetryDelayMs(int attempt) {

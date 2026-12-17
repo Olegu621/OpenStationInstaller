@@ -36,6 +36,23 @@ public final class KeepAliveService extends Service {
     /** Owners currently needing the process in the foreground. */
     private static final Set<String> owners = new LinkedHashSet<>();
 
+    /**
+     * Returns an owner token unique to one operation. Releasing a token from an old
+     * worker can then never remove the owner of a newer run using the same prefix.
+     */
+    static String uniqueOwner(String prefix) {
+        return prefix + ":" + System.nanoTime();
+    }
+
+    private static boolean hasOwner(String prefix) {
+        for (String owner : owners) {
+            if (owner.equals(prefix) || owner.startsWith(prefix + ":")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static void acquire(Context context, String owner) {
         if (context == null || owner == null) {
             return;
@@ -108,16 +125,16 @@ public final class KeepAliveService extends Service {
     /** Honest notification text: the FGS is only held while an operation needs it. */
     private static String describeOwners() {
         synchronized (owners) {
-            if (owners.contains(OWNER_SETUP)) {
+            if (hasOwner(OWNER_SETUP)) {
                 return "Установка OpenStation выполняется…";
             }
-            if (owners.contains(OWNER_OTA)) {
+            if (hasOwner(OWNER_OTA)) {
                 return "Скачивание прошивки 5000000921…";
             }
-            if (owners.contains(OWNER_IMPORT)) {
+            if (hasOwner(OWNER_IMPORT)) {
                 return "Импорт и проверка прошивки…";
             }
-            if (owners.contains(OWNER_MANUAL)) {
+            if (hasOwner(OWNER_MANUAL)) {
                 return "Проверка станции…";
             }
         }

@@ -834,9 +834,34 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `8b94e44bf54ce79d87b15b958f060352e586799bf7aa16f321ca26e2cdfb687c`; самотест на
   `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
   (`work/gate48-selftest.log`); копия — `OpenStationInstaller-1.0.0-gate48.apk`.
-  Железный прогон gate 47/48 ещё не выполнен: доказательство — `Permissive`, ранний лог
+  Железный прогон gate 47/48/49 ещё не выполнен: доказательство — `Permissive`, ранний лог
   `/data/local/tmp/os-boot.log`, `/data/local/tmp/os_probe.log`, `AB_DAEMON`,
   `PHASE2_DONE`, `:8080` LISTEN и работающий `openstationd`.
+- Gate 49 (2026-12-17, вторая волна глубокого аудита после gate 48): (1) целостность
+  доставки подтверждается станцией: после передачи каждого набора файлов
+  `InstallerEngine` требует `sha256sum` с станции для всех файлов (полезная нагрузка,
+  оба APK, `os_phase2.sh`), а для скриптов/загрузчика сверяет `os_phase1.sh`,
+  `os_phase2.sh`, `os_rc_block.sh`, `os_boot`, `os_permissive` и файл ADB-ключа; если
+  хэш не совпал — установка падает, а не считает файл доставленным; (2) детерминированный
+  `FAIL` ADB sync (`SyncFailureException`) больше не ретраится 8 раз, а утечка
+  переподключённого сокета при `Throwable` закрыта; (3) `phase1.sh` требует успешного
+  `chcon shell_data_file` для `os_probe.sh` (без него проба нечитаема в Enforcing до
+  переключения); (4) FGS `KeepAliveService` выдаёт уникальный токен на каждую ручную
+  операцию, поэтому `end()`/`onDestroy` старого воркера не может снять владельца нового
+  запуска; `waitBleJoin` проверяет живость Shizuku, ожидание остановки сети Shizuku — 90 с;
+  `AutoSetupActivity` при отмене OTA обновляет экран до фактической остановки
+  загрузчика и возобновляет `pendingStart` после пересоздания Activity; `HotspotShell`
+  отключает `setClientControlByUserEnabled(false)` и `setAutoShutdownEnabled(false)`,
+  как Shizuku-путь. Проверки: `phase1.sh` 48 860 Б SHA-256
+  `3fe6f7f256e6f18b8789d8a41de1b15422473a89a08514801ede926dbce6335b`; `phase2.sh` и
+  `boot/os-boot` без изменений (`b6af9b0f…`, `557d7337…`); `dash -n` — exit 0;
+  `SetupResultText` — 7 checks; `checks/phase2_apps.sh` — 34 сценария PASS +
+  `Phase2Result: 20 checks passed` (`work/gate49-phase2.log`); сборка
+  `BUILD SUCCESSFUL in 30s` (`work/gate49b-build.log`); APK 99 289 499 Б, SHA-256
+  `ad6ec7dffe55b10532a88b27a1a5442f6d4f0c2ae9f45389d6bb8de6b5dd72fe`
+  (`Desktop\OpenStationInstaller-1.0.0-gate49.apk`); assets в APK совпали с исходниками;
+  самотест на `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate49-selftest.log`).
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -856,9 +881,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   rc-действия (`openstation.rc` / `openstation_adb.rc`), переименовывает сервис в
   `openstation_boot`, добавляет независимую пробу init и `os-boot --check`;
   gate 48 исправляет метку пробы, таймауты os-boot, fail-closed phase 1 и контракт
-  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47/48 на железе ещё
+  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47/48/49 на железе ещё
   не запускались, поэтому `AB_DAEMON`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 48 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 49 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

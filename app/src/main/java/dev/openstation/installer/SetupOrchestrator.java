@@ -898,6 +898,7 @@ public final class SetupOrchestrator {
         int attempt = 1;
         while (true) {
             checkCancelled();
+            checkShizukuAlive("во время BLE-настройки");
             String failure = bleFailure;
             if (failure != null) {
                 logBleJoinDiagnostics(network, cfg, tunnelBase, apBase);
@@ -1727,10 +1728,10 @@ public final class SetupOrchestrator {
             if (shizukuNetwork != null) {
                 try {
                     shizukuNetwork.stop();
-                    if (shizukuNetwork.awaitStopped(60, TimeUnit.SECONDS)) {
+                    if (shizukuNetwork.awaitStopped(90, TimeUnit.SECONDS)) {
                         log("Сеть Shizuku остановлена");
                     } else {
-                        log("Сеть Shizuku: остановка не завершилась за 60 с — продолжаю");
+                        log("Сеть Shizuku: остановка не завершилась за 90 с — продолжаю");
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();

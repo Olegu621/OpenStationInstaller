@@ -384,6 +384,11 @@ public final class HotspotShell {
         builderClass.getMethod("setSsid", String.class).invoke(builder, ssid);
         invokeSetPassphrase(builderClass, builder, password, securityType);
         builderClass.getMethod("setBand", int.class).invoke(builder, band);
+        // OEM images may keep a client allowlist or idle auto-shutdown enabled by default,
+        // which silently blocks the station or kills the AP during the long OTA wait. The
+        // Shizuku path applies these too; ignore their absence on older releases.
+        invokeBooleanSetter(builderClass, builder, "setClientControlByUserEnabled", false);
+        invokeBooleanSetter(builderClass, builder, "setAutoShutdownEnabled", false);
 
         Object configuration = builderClass.getMethod("build").invoke(builder);
 
@@ -396,6 +401,15 @@ public final class HotspotShell {
         Object accepted = setConfigMethod.invoke(wifiManager, configuration);
         if (!(accepted instanceof Boolean) || !((Boolean) accepted)) {
             throw new IllegalStateException("WifiManager rejected the SoftAP configuration");
+        }
+    }
+
+    private static void invokeBooleanSetter(Class<?> builderClass, Object builder,
+            String name, boolean value) {
+        try {
+            builderClass.getMethod(name, boolean.class).invoke(builder, value);
+        } catch (Exception ignored) {
+            // Setter is optional on older releases.
         }
     }
 

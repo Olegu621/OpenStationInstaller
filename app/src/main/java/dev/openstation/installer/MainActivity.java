@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile String runOwner;
     private final StringBuilder logBuffer = new StringBuilder();
     private final LogExport logExport = new LogExport();
 
@@ -83,7 +84,8 @@ public final class MainActivity extends Activity {
     }
 
     private void doSelfTest(String ip) {
-        if (!begin()) {
+        String owner = begin();
+        if (owner == null) {
             return;
         }
         status("Self-test…", Ui.ACCENT);
@@ -95,7 +97,7 @@ public final class MainActivity extends Activity {
                 statusError("Self-test: " + InstallerEngine.brief(e));
                 log("ОШИБКА SELF-TEST: " + InstallerEngine.brief(e));
             } finally {
-                end();
+                end(owner);
             }
         });
     }
@@ -256,7 +258,8 @@ public final class MainActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void doFind() {
-        if (running.get() || !begin()) {
+        String owner = begin();
+        if (owner == null) {
             return;
         }
         String ip = ipInput.getText().toString().trim();
@@ -282,13 +285,14 @@ public final class MainActivity extends Activity {
                 statusError("Не найдена: " + InstallerEngine.brief(e));
                 log("ОШИБКА: " + InstallerEngine.brief(e));
             } finally {
-                end();
+                end(owner);
             }
         });
     }
 
     private void doCheck() {
-        if (!begin()) {
+        String owner = begin();
+        if (owner == null) {
             return;
         }
         String ip = ipInput.getText().toString().trim();
@@ -319,13 +323,14 @@ public final class MainActivity extends Activity {
                 statusError("Не отвечает: " + InstallerEngine.brief(e));
                 log("ОШИБКА: " + InstallerEngine.brief(e));
             } finally {
-                end();
+                end(owner);
             }
         });
     }
 
     private void doInstall() {
-        if (!begin()) {
+        String owner = begin();
+        if (owner == null) {
             return;
         }
         String ip = ipInput.getText().toString().trim();
@@ -355,7 +360,7 @@ public final class MainActivity extends Activity {
                 statusError("Ошибка: " + InstallerEngine.brief(e));
                 log("ОШИБКА: " + InstallerEngine.brief(e));
             } finally {
-                end();
+                end(owner);
             }
         });
     }
@@ -378,19 +383,26 @@ public final class MainActivity extends Activity {
             engine = null;
         }
         io.shutdownNow();
-        if (running.getAndSet(false)) {
-            KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_MANUAL);
+        String owner = runOwner;
+        runOwner = null;
+        if (running.getAndSet(false) && owner != null) {
+            KeepAliveService.release(getApplicationContext(), owner);
         }
         super.onDestroy();
     }
 
-    private boolean begin() {
+    /** Starts an operation and returns its unique FGS owner token, or null if busy. */
+    private String begin() {
         if (!running.compareAndSet(false, true)) {
             log("Дождитесь завершения текущей операции.");
-            return false;
+            return null;
         }
-        // Foreground service only while a manual operation is actually running.
-        KeepAliveService.acquire(getApplicationContext(), KeepAliveService.OWNER_MANUAL);
+        // Foreground service only while a manual operation is actually running. A unique
+        // token per operation means a late end() from an old worker cannot release the
+        // owner of a newer run (onDestroy already released the old token).
+        String owner = KeepAliveService.uniqueOwner(KeepAliveService.OWNER_MANUAL);
+        runOwner = owner;
+        KeepAliveService.acquire(getApplicationContext(), owner);
         ui.post(() -> {
             findButton.setEnabled(false);
             checkButton.setEnabled(false);
@@ -398,12 +410,17 @@ public final class MainActivity extends Activity {
             autoButton.setEnabled(false);
             stopButton.setVisibility(View.VISIBLE);
         });
-        return true;
+        return owner;
     }
 
-    private void end() {
+    private void end(String owner) {
         running.set(false);
-        KeepAliveService.release(getApplicationContext(), KeepAliveService.OWNER_MANUAL);
+        if (owner != null && owner.equals(runOwner)) {
+            runOwner = null;
+        }
+        if (owner != null) {
+            KeepAliveService.release(getApplicationContext(), owner);
+        }
         ui.post(() -> {
             findButton.setEnabled(true);
             checkButton.setEnabled(true);

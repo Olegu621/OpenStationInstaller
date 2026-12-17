@@ -351,6 +351,7 @@ public final class AutoSetupActivity extends Activity {
         }
         refreshOtaState();
         syncWakeLock();
+        maybeResumePendingStart();
         log("OpenStation Installer — автонастройка:"
                 + " hotspot → DNS/Quasar → BLE → OTA 0921 → ADB → OpenStation 2.0.3");
     }
@@ -749,6 +750,7 @@ public final class AutoSetupActivity extends Activity {
             shizukuButton.setVisibility(View.GONE);
         }
         updateControls();
+        maybeResumePendingStart();
         // Keep the status line honest while idle: a disabled Start must say why, including
         // missing runtime permissions (the mode can be ready while Bluetooth is not granted).
         if (!setupRunning() && !setupFinished) {
@@ -1050,6 +1052,25 @@ public final class AutoSetupActivity extends Activity {
     // Setup actions
     // ------------------------------------------------------------------
 
+    /**
+     * Resumes a one-button run whose OTA finished while the Activity was being recreated
+     * (rotation or a backgrounded destroy/attach gap): the completion callback was posted
+     * to the old instance and dropped, but pendingStart stayed set. The mode probe may
+     * still be running on onCreate, so applyModeState() calls this again when it lands.
+     */
+    private void maybeResumePendingStart() {
+        if (!pendingStart || setupRunning() || isDownloading() || importing || !modeReady()) {
+            return;
+        }
+        OtaRepository repo = otaRepo;
+        if (repo == null || !repo.isReady()) {
+            return;
+        }
+        pendingStart = false;
+        log("Прошивка готова — продолжаю автонастройку.");
+        doStart();
+    }
+
     private void doStart() {
         if (setupRunning()) {
             log("Автонастройка уже выполняется.");
@@ -1152,7 +1173,21 @@ public final class AutoSetupActivity extends Activity {
             releaseWakeLock();
             log("Загрузка прошивки остановлена; следующий запуск продолжит с места остановки.");
             refreshOtaState();
-            ui.postDelayed(this::refreshOtaState, 1500L);
+            // cancel() is asynchronous: a blocked socket read can outlive 1.5 s, so keep
+            // refreshing until the worker actually clears running.
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (dead()) {
+                        return;
+                    }
+                    refreshOtaState();
+                    OtaDownloader current = sharedDownloader;
+                    if (current != null && current.isRunning()) {
+                        ui.postDelayed(this, 500L);
+                    }
+                }
+            }, 500L);
             return;
         }
         log("Нет активной автонастройки.");

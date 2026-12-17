@@ -623,7 +623,7 @@ chmod 644 /data/local/tmp/os_probe.log 2>/dev/null || true
 PROBE
     chmod 755 "$DATA/os_probe.sh"
     chown 0:0 "$DATA/os_probe.sh" 2>/dev/null || true
-    chcon u:object_r:shell_data_file:s0 "$DATA/os_probe.sh" 2>/dev/null || true
+    chcon u:object_r:shell_data_file:s0 "$DATA/os_probe.sh" || die "chcon os_probe.sh не выполнен"
     cat <<'PRBRC' > "$DATA/openstation_probe.rc.new"
 service openstation_probe /system/bin/sh /data/local/openstation/os_probe.sh
     class late_start

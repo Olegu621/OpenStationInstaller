@@ -862,6 +862,22 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   (`Desktop\OpenStationInstaller-1.0.0-gate49.apk`); assets в APK совпали с исходниками;
   самотест на `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
   (`work/gate49-selftest.log`).
+- Gate 50 (2026-12-17, устойчивость DNS и root-точки доступа): (1) `LocalDnsServer`
+  ограничивает UDP-очередь (64 задачи, `AbortPolicy` — лишние пакеты отбрасываются, а не
+  копятся) и число TCP-соединений (семафор 16); TCP-кадр короче 12 байт получает
+  FORMERR/закрытие вместо вечного ожидания; (2) малформированные DNS-запросы получают
+  FORMERR (`DnsWire.formerr`), а не тишину; (3) ответы upstream проверяются по QR, ID и
+  вопросу (имя/тип/класс) на UDP и TCP; (4) если upstream UDP отдал TC=1, а TCP-фоллбек
+  не удался, UDP-клиенту возвращается TC-ответ (клиент повторит по TCP), а не SERVFAIL;
+  UDP-ответ длиннее 512 байт обрезается с TC=1 (`DnsWire.truncate`); (5) `HotspotShell
+  start` получил 45-секундный watchdog внутри процесса (`HOTSPOT_TIMEOUT`, exit 3),
+  чтобы зависший tethering-callback не оставлял root-помощник навсегда. Проверки:
+  сборка `BUILD SUCCESSFUL in 49s` (`work/gate50-build.log`); APK 99 289 499 Б, SHA-256
+  `e8b8228886c3ca4b615f131f5f8f170b0f932bc2de2cfcf08d4f3b9ea8ffb368`
+  (`Desktop\OpenStationInstaller-1.0.0-gate50.apk`); хост-проверка DNS
+  (`DnsGate50Check`) — `DNS GATE50 CHECKS OK` (FORMERR, truncate TC, UDP FORMERR сервера);
+  самотест на `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate50-selftest.log`), включая все DNS-проверки; assets совпали с исходниками.
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -881,9 +897,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   rc-действия (`openstation.rc` / `openstation_adb.rc`), переименовывает сервис в
   `openstation_boot`, добавляет независимую пробу init и `os-boot --check`;
   gate 48 исправляет метку пробы, таймауты os-boot, fail-closed phase 1 и контракт
-  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47/48/49 на железе ещё
+  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47–50 на железе ещё
   не запускались, поэтому `AB_DAEMON`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 49 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 50 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

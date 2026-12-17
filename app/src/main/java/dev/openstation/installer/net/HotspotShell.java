@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiManager;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 
@@ -51,6 +52,8 @@ public final class HotspotShell {
     private static final long POLL_INTERVAL_MS = 250;
     private static final long STOP_TIMEOUT_MS = 10_000;
     private static final long IFACE_TIMEOUT_MS = 15_000;
+    /** Hard bound for the whole start command so a stuck tethering callback cannot orphan app_process. */
+    private static final long START_WATCHDOG_MS = 45_000;
 
     private HotspotShell() {
     }
@@ -96,6 +99,11 @@ public final class HotspotShell {
                         throw new IllegalArgumentException(
                                 "usage: HotspotShell start <ssid> <password>");
                     }
+                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                        System.err.println("HOTSPOT_TIMEOUT after " + START_WATCHDOG_MS + " ms");
+                        System.err.flush();
+                        System.exit(3);
+                    }, START_WATCHDOG_MS);
                     start(backend, args[1], args[2]);
                     Looper.loop();
                     return;

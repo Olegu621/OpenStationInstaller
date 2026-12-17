@@ -1,6 +1,6 @@
 # Station Max pipeline — recon ledger
 
-Status: current through gate 49 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
+Status: current through gate 50 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
 
 ## Target outcome
 
@@ -81,7 +81,7 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 |---|---|---|
 | 1. Hotspot | `HotspotController` (TetheringManager + SoftApConfiguration; Shizuku/root path) | AliceBridge `TetheringShell`; Android API feasibility agent |
 | 2. Station joins Wi-Fi | `BleProvisioner` emulating "Дом с Алисой" | Implemented and hardware-validated (runs 06:37/07:49/10:23: 101 NETWORK_CONNECT_OK / 104 / 109); protocol in the BLE section below |
-| 3. DNS + HTTPS | `LocalDnsServer` + `QuasarServer` with cert assets | eQuasar server map agents; DHCP DNS control is the key phone constraint |
+| 3. DNS + HTTPS | `LocalDnsServer` + `QuasarServer` with cert assets | eQuasar server map agents; DHCP DNS control is the key phone constraint; gate 50 bounds DNS queues/TCP connections, validates upstream answers and adds FORMERR/TC handling |
 | 4. Offer 0921 | `OtaProvider` serving official ZIP | Official URL + hash known; 884 MB cannot be bundled in APK — download/cache or user-supplied file needed |
 | 5. ADB activation | `AdbActivator`: wait for TCP 5555, probe uid | Quasar config fields documented; raw ADB client exists |
 | 6. Root | `RootInstaller`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; root/permissive proven on hardware in phase 1 (runs 05:22/06:33/10:14); cold-boot permissive via `/odm` pending |

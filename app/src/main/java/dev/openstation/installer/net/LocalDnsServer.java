@@ -18,11 +18,14 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -52,8 +55,11 @@ public final class LocalDnsServer implements AutoCloseable {
 
     private static final int UPSTREAM_PORT = 53;
     private static final int UDP_WORKERS = 8;
+    private static final int UDP_QUEUE = 64;
+    private static final int UDP_MAX_RESPONSE = 512;
     private static final int UDP_BUFFER = 4096;
     private static final int TCP_BACKLOG = 16;
+    private static final int MAX_TCP_CONNECTIONS = 16;
     private static final int FORWARD_TIMEOUT_MS = 4000;
     private static final int TCP_IDLE_TIMEOUT_MS = 10000;
 
@@ -70,6 +76,7 @@ public final class LocalDnsServer implements AutoCloseable {
     private final Object lock = new Object();
     private final Set<Socket> connections = ConcurrentHashMap.newKeySet();
     private final AtomicInteger tcpConnectionCounter = new AtomicInteger();
+    private final Semaphore tcpSlots = new Semaphore(MAX_TCP_CONNECTIONS);
 
     private volatile boolean running;
     private volatile int boundPort;
@@ -184,7 +191,9 @@ public final class LocalDnsServer implements AutoCloseable {
             udpSocket = udp;
             tcpSocket = tcp;
             boundPort = bindPort;
-            udpWorkers = Executors.newFixedThreadPool(UDP_WORKERS, new WorkerFactory());
+            udpWorkers = new ThreadPoolExecutor(UDP_WORKERS, UDP_WORKERS, 0L,
+                    TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(UDP_QUEUE),
+                    new WorkerFactory(), new ThreadPoolExecutor.AbortPolicy());
             running = true;
 
             Thread udpLoop = new Thread(this::udpLoop, "dns-udp");
@@ -274,9 +283,12 @@ public final class LocalDnsServer implements AutoCloseable {
     }
 
     private void handleUdp(byte[] query, InetAddress address, int port) {
-        byte[] response = handle(query);
+        byte[] response = handle(query, false);
         if (response == null) {
             return;
+        }
+        if (response.length > UDP_MAX_RESPONSE) {
+            response = DnsWire.truncate(response, UDP_MAX_RESPONSE);
         }
         DatagramSocket socket = udpSocket;
         if (socket == null || socket.isClosed()) {
@@ -314,11 +326,30 @@ public final class LocalDnsServer implements AutoCloseable {
                 closeQuietly(client);
                 continue;
             }
+            if (!tcpSlots.tryAcquire()) {
+                debug("tcp connection limit reached, dropping client");
+                closeQuietly(client);
+                continue;
+            }
             connections.add(client);
             int number = tcpConnectionCounter.incrementAndGet();
-            Thread thread = new Thread(() -> serveTcp(client), "dns-tcp-" + number);
-            thread.setDaemon(true);
-            thread.start();
+            Thread thread;
+            try {
+                thread = new Thread(() -> {
+                    try {
+                        serveTcp(client);
+                    } finally {
+                        tcpSlots.release();
+                    }
+                }, "dns-tcp-" + number);
+                thread.setDaemon(true);
+                thread.start();
+            } catch (RuntimeException e) {
+                debug("cannot start tcp worker: " + e);
+                connections.remove(client);
+                closeQuietly(client);
+                tcpSlots.release();
+            }
         }
     }
 
@@ -333,15 +364,25 @@ public final class LocalDnsServer implements AutoCloseable {
                 } catch (EOFException e) {
                     break;
                 }
-                if (length == 0) {
-                    debug("tcp client sent a zero-length frame");
+                if (length < 12) {
+                    // Zero or short frames cannot be a DNS query; answer FORMERR when
+                    // possible and close instead of leaving the client waiting.
+                    debug("tcp client sent a short frame (" + length + " bytes)");
+                    if (length >= 2) {
+                        byte[] shortQuery = new byte[length];
+                        in.readFully(shortQuery);
+                        byte[] error = DnsWire.formerr(shortQuery);
+                        out.writeShort(error.length);
+                        out.write(error);
+                        out.flush();
+                    }
                     break;
                 }
                 byte[] query = new byte[length];
                 in.readFully(query);
-                byte[] response = handle(query);
+                byte[] response = handle(query, true);
                 if (response == null) {
-                    continue;
+                    break;
                 }
                 if (response.length > 0xFFFF) {
                     response = DnsWire.servfail(query);
@@ -361,21 +402,25 @@ public final class LocalDnsServer implements AutoCloseable {
     }
 
     /** Dispatches one query: local answer for hijacked names, upstream forward otherwise. */
-    private byte[] handle(byte[] query) {
-        if (query == null || query.length < 12) {
-            debug("dropping short packet (" + (query == null ? "null" : query.length) + " bytes)");
+    private byte[] handle(byte[] query, boolean tcpClient) {
+        if (query == null || query.length < 2) {
+            debug("dropping packet shorter than a transaction id");
             return null;
         }
         if (DnsWire.isResponse(query)) {
             debug("dropping packet with QR=1");
             return null;
         }
+        if (query.length < 12) {
+            debug("malformed query: shorter than a DNS header");
+            return DnsWire.formerr(query);
+        }
         DnsWire.Question question;
         try {
             question = DnsWire.question(query);
         } catch (IOException e) {
-            debug("dropping malformed query: " + e.getMessage());
-            return null;
+            debug("malformed query: " + e.getMessage());
+            return DnsWire.formerr(query);
         }
         boolean standardQuery = (query[2] & 0x78) == 0;
         if (standardQuery && isHijacked(question.name)) {
@@ -392,7 +437,7 @@ public final class LocalDnsServer implements AutoCloseable {
                 return DnsWire.servfail(query);
             }
         }
-        byte[] response = forward(query);
+        byte[] response = forward(query, tcpClient);
         if (response == null) {
             debug("upstream " + upstreamDns.getHostAddress() + " failed for " + question.name);
             return DnsWire.servfail(query);
@@ -433,7 +478,7 @@ public final class LocalDnsServer implements AutoCloseable {
         return false;
     }
 
-    private byte[] forward(byte[] query) {
+    private byte[] forward(byte[] query, boolean tcpClient) {
         byte[] udpResponse = forwardUdp(query);
         if (udpResponse != null && !isTruncated(udpResponse)) {
             return udpResponse;
@@ -447,7 +492,30 @@ public final class LocalDnsServer implements AutoCloseable {
         if (tcpResponse != null) {
             return tcpResponse;
         }
+        // A UDP client that got a TC=1 answer can retry over TCP itself; for a TCP client
+        // the TCP fallback failure is terminal (SERVFAIL), not a truncated reply over TCP.
+        if (!tcpClient && udpResponse != null) {
+            return udpResponse;
+        }
         return null;
+    }
+
+    /** Validates a response against the query: QR, ID, question name/type/class must match. */
+    private static boolean matchesQuery(byte[] query, byte[] response) {
+        if (response == null || response.length < 12 || !DnsWire.isResponse(response)) {
+            return false;
+        }
+        if (DnsWire.id(response) != DnsWire.id(query)) {
+            return false;
+        }
+        try {
+            DnsWire.Question q = DnsWire.question(query);
+            DnsWire.Question r = DnsWire.question(response);
+            return q.type == r.type && q.qclass == r.qclass
+                    && q.name.equalsIgnoreCase(r.name);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static boolean isTruncated(byte[] message) {
@@ -460,7 +528,6 @@ public final class LocalDnsServer implements AutoCloseable {
             socket = new DatagramSocket();
             socket.connect(upstreamDns, UPSTREAM_PORT);
             socket.send(new DatagramPacket(query, query.length));
-            int expectedId = DnsWire.id(query);
             long deadline = System.nanoTime() + FORWARD_TIMEOUT_MS * 1_000_000L;
             byte[] buffer = new byte[65535];
             while (true) {
@@ -478,9 +545,10 @@ public final class LocalDnsServer implements AutoCloseable {
                 }
                 byte[] response = new byte[packet.getLength()];
                 System.arraycopy(packet.getData(), packet.getOffset(), response, 0, response.length);
-                if (DnsWire.id(response) == expectedId && DnsWire.isResponse(response)) {
+                if (matchesQuery(query, response)) {
                     return response;
                 }
+                debug("upstream udp ignored a mismatched response");
             }
         } catch (IOException e) {
             debug("upstream udp " + upstreamDns.getHostAddress() + " failed: " + e);
@@ -509,8 +577,8 @@ public final class LocalDnsServer implements AutoCloseable {
             }
             byte[] response = new byte[length];
             in.readFully(response);
-            if (DnsWire.id(response) != DnsWire.id(query)) {
-                debug("upstream tcp answer has a mismatched id");
+            if (!matchesQuery(query, response)) {
+                debug("upstream tcp answer does not match the query");
                 return null;
             }
             return response;

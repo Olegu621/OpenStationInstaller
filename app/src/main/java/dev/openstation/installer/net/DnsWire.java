@@ -23,6 +23,8 @@ public final class DnsWire {
     public static final int CLASS_IN = 1;
     /** RCODE 0: no error. */
     public static final int RCODE_NOERROR = 0;
+    /** RCODE 1: format error. */
+    public static final int RCODE_FORMERR = 1;
     /** RCODE 2: server failure. */
     public static final int RCODE_SERVFAIL = 2;
 
@@ -33,6 +35,7 @@ public final class DnsWire {
     private static final int FLAG_QR = 0x8000;
     private static final int FLAG_OPCODE = 0x7800;
     private static final int FLAG_AA = 0x0400;
+    private static final int FLAG_TC = 0x0200;
     private static final int FLAG_RD = 0x0100;
     private static final int FLAG_RA = 0x0080;
     private static final int FLAG_RCODE = 0x000F;
@@ -134,6 +137,15 @@ public final class DnsWire {
      * <p>When the question can be parsed it is echoed; otherwise only a bare header is returned.</p>
      */
     public static byte[] servfail(byte[] query) {
+        return errorResponse(query, RCODE_SERVFAIL);
+    }
+
+    /** Builds a FORMERR response for any input, including malformed messages. Never throws. */
+    public static byte[] formerr(byte[] query) {
+        return errorResponse(query, RCODE_FORMERR);
+    }
+
+    private static byte[] errorResponse(byte[] query, int rcode) {
         int id = 0;
         int flags = 0;
         int qdcount = 0;
@@ -155,9 +167,47 @@ public final class DnsWire {
             }
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream(endOffset);
-        writeHeader(out, id, flags, qdcount, 0, RCODE_SERVFAIL, false);
+        writeHeader(out, id, flags, qdcount, 0, rcode, false);
         if (qdcount == 1) {
             out.write(query, HEADER_SIZE, endOffset - HEADER_SIZE);
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * Returns a TC=1 copy of a response for a UDP client: the header plus the question only,
+     * with AN/NS/AR counts zeroed, so the client retries the query over TCP. When the message
+     * is already within {@code maxLength} it is returned unchanged.
+     */
+    public static byte[] truncate(byte[] msg, int maxLength) {
+        if (msg == null || msg.length <= maxLength) {
+            return msg;
+        }
+        int id = msg.length >= 2 ? u16(msg, 0) : 0;
+        int flags = msg.length >= HEADER_SIZE ? u16(msg, 2) : 0;
+        byte[] question = null;
+        if (msg.length >= HEADER_SIZE) {
+            try {
+                Parsed parsed = parse(msg);
+                if (parsed.question != null) {
+                    question = new byte[parsed.endOffset - HEADER_SIZE];
+                    System.arraycopy(msg, HEADER_SIZE, question, 0, question.length);
+                }
+            } catch (IOException ignored) {
+                // Header-only truncated answer still carries TC and the original ID.
+            }
+        }
+        int length = HEADER_SIZE + (question == null ? 0 : question.length);
+        boolean withQuestion = question != null && length <= maxLength;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(withQuestion ? length : HEADER_SIZE);
+        writeU16(out, id);
+        writeU16(out, (flags | FLAG_QR | FLAG_TC) & 0xFFFF);
+        writeU16(out, withQuestion ? 1 : 0);
+        writeU16(out, 0);
+        writeU16(out, 0);
+        writeU16(out, 0);
+        if (withQuestion) {
+            out.write(question, 0, question.length);
         }
         return out.toByteArray();
     }

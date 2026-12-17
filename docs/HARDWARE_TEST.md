@@ -721,3 +721,30 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   `/data/local/tmp/os_probe.log`, `AB_DAEMON`, `PHASE2_DONE`, `Порт :8080 слушает`,
   running `openstationd`. New gate-49 failure markers: `SHA-256 не совпал`,
   `os_phase2.sh на станции повреждён`, `chcon os_probe.sh не выполнен`.
+
+## 15. Gate 50: DNS server hardening and root hotspot watchdog
+
+- **Status**: no hardware run yet (last log 10:23, gate 46 APK). Current APK:
+  `OpenStationInstaller-1.0.0-gate50.apk`.
+- **Changes**:
+  - `LocalDnsServer`: UDP work queue is bounded (`ArrayBlockingQueue(64)`, `AbortPolicy`);
+    at most 16 concurrent TCP connections via `Semaphore`; TCP frames shorter than a DNS
+    header get FORMERR (2+ bytes) or are closed instead of hanging; malformed queries get
+    `FORMERR` (`DnsWire.formerr`) on UDP/TCP instead of silence; upstream responses must
+    match QR, ID and question name/type/class on both UDP and TCP; when upstream UDP
+    returns TC=1 and TCP fallback fails, a UDP client gets the truncated TC response
+    instead of SERVFAIL; any UDP response over 512 bytes is truncated with TC=1 by
+    `DnsWire.truncate` so the client retries over TCP.
+  - `HotspotShell start`: a 45 s in-process watchdog (`HOTSPOT_TIMEOUT`, exit 3) bounds
+    the privileged helper even if a tethering callback never arrives, so `RootShell`
+    timeout cannot leave a late AP start orphaned forever.
+- **Verification**: Gradle `BUILD SUCCESSFUL in 49s` (`work/gate50-build.log`); APK
+  99 289 499 B, SHA-256
+  `e8b8228886c3ca4b615f131f5f8f170b0f932bc2de2cfcf08d4f3b9ea8ffb368`
+  (`Desktop\OpenStationInstaller-1.0.0-gate50.apk`); host DNS check (`DnsGate50Check`):
+  `DNS GATE50 CHECKS OK` (FORMERR 12-byte answer, truncate TC, UDP FORMERR from the
+  server); emulator-5556 selftest **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate50-selftest.log`) including the live DNS hijack checks; assets in APK match
+  source (`os-boot` 697 824 B `557d7337…`, `phase1.sh` 48 860 B `3fe6f7f2…`,
+  `phase2.sh` 9 620 B `b6af9b0f…`).
+- **Expected hardware proof**: unchanged from sections 12–14.

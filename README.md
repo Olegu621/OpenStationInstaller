@@ -684,6 +684,32 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~98 МБ, бо́льшая ч�
   `e40131debc30b7174b1673b274bc17bd080fe8b8d6d03ee9dc7d42410b08c049`,
   копия на рабочем столе — `OpenStationInstaller-1.0.0-gate44.apk`; лог сборки
   `work/gate44-build.log`.
+- Gate 45 (2026-12-17, первый выход фазы 2 на железо — лог 06:37): прогон gate 44
+  прошёл весь пайплайн до фазы 2. OTA 0921, hold (`UPD=protected`), эксплойт
+  (5-я попытка, `FLIP OK pa=0x291352c`), ~75 МБ payload, `AB_PHASE1_STARTED`
+  06:33:10; после ребута `awaitPhase1` прочитал exit 0 и `sys.boot_completed=1`
+  в 06:35:38. Фаза 2 установила `OpenStationIME` и `OpenStationLauncher`
+  (`Success`, IME выбран, HOME запущен `Status: ok`), но через 30 с после первой
+  проверки не увидела `openstationd` (`[phase2][ERROR] openstationd не запущен`,
+  exit 1). Причина на стороне станции в логе не видна: цепочка
+  `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` (перевод SELinux в permissive
+  через Mali) → `os_boot.sh` → `rc_block.sh` может занимать больше 30 с после
+  `boot_completed`, а фаза 2 подошла к проверке вскоре после загрузки (06:35:38–
+  06:36:27). Правки: (1) `phase2.sh` ждёт `openstationd` до 4 минут
+  (`wait_for 120 2 daemon_running`) и печатает `Ожидание openstationd (до 4 минут
+  после перезагрузки)`; ожидание панели `:8080` увеличено до 60 с; (2) при
+  провале `Phase2Result.verify` `InstallerEngine.logPhase2Diagnostics()` снимает
+  read-only диагностику по ADB: `getenforce`, `init.svc.os-boot`, pid `os-boot` и
+  `openstationd`, `ls -lZ` файлов цепочки, хвосты `os-boot.log` и `boot.log`,
+  `ps` и последние строки `logcat` по `os-boot|openstationd|permissive|avc: denied`.
+  Самотест APK на `emulator-5556`: **95 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate45-selftest.log`); новая проверка `phase2.sh: ждёт openstationd до
+  4 минут после перезагрузки`; `checks/phase2_apps.sh` — 34 сценария PASS (новые
+  `daemon_late`, `daemon_never`) + 16 проверок `Phase2Result`; `SetupResultText` —
+  7 checks passed; `sh -n` `phase2.sh` — exit 0. APK 99 256 727 Б, SHA-256
+  `a9d210735876af1d5ede8480a6cecf18d9dbbada004ed9b8ffe62297b6c37909`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate45.apk`; лог сборки
+  `work/gate45-build.log`.
 - На реальном железе (Station Max) end-to-end ещё не проверялось — протокол в
   `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на железе до 0921 + ADB +
   доставленного эксплойта; gate 25 дошёл до root + permissive и 56 МБ передач;
@@ -692,7 +718,11 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~98 МБ, бо́льшая ч�
   прогоны 16.12 19:45 (gate 42) и 17.12 05:40 (gate 43) дошли до `FLIP OK`,
   передали все ~75 МБ, выполнили фазу 1 и перезагрузили станцию — но приложение
   не увидело exit-файл и не запустило фазу 2 (в 05:40 доказано перезагрузкой
-  станции; исправлено в gate 44). Фаза 2 на железе ещё не наблюдалась. Отдельно:
+  станции; исправлено в gate 44). 17.12 06:37 (gate 44) — первый прогон,
+  дошедший до фазы 2: APK установились, IME и HOME выбраны, но `openstationd`
+  не ответил в течение 30 с (исправляется ожиданием и диагностикой gate 45).
+  Подтверждения `AB_DAEMON`, `PHASE2_DONE` и порта `:8080` на железе ещё не
+  получено. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

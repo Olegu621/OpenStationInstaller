@@ -595,7 +595,12 @@ final class InstallerEngine {
                 if (!r.stderr.isEmpty()) {
                     log.log(sanitize(r.stderr));
                 }
-                Phase2Result.verify(r.exitCode, output);
+                try {
+                    Phase2Result.verify(r.exitCode, output);
+                } catch (IOException e) {
+                    logPhase2Diagnostics(adb2);
+                    throw e;
+                }
                 log.log("Фаза 2: оба APK, клавиатура, домашний экран и openstationd проверены");
             } finally {
                 if (adb2 != null) {
@@ -1855,6 +1860,38 @@ final class InstallerEngine {
             }
         } catch (Exception e) {
             log.log("Журнал фазы 1 недоступен: " + brief(e));
+        }
+    }
+
+    /**
+     * Read-only snapshot when phase 2 fails without the daemon. The cold-boot chain
+     * lives outside the app (openstation.rc -> os-boot -> rc_block.sh); these lines
+     * tell whether os-boot is still flipping SELinux, failed, or the daemon exited.
+     */
+    private void logPhase2Diagnostics(AdbClient adb) {
+        try {
+            String cmd = "echo ENF=$(getenforce 2>/dev/null); "
+                    + "echo BOOT=$(getprop sys.boot_completed 2>/dev/null); "
+                    + "echo OSBOOT_SVC=$(getprop init.svc.os-boot 2>/dev/null); "
+                    + "echo OSBOOT_PID=$(pidof os-boot 2>/dev/null); "
+                    + "echo DAEMON_PID=$(pidof openstationd 2>/dev/null); "
+                    + "echo --- files ---; "
+                    + "ls -lZ /odm/bin/os-boot /odm/bin/permissive /odm/etc/init/openstation.rc "
+                    + DATA + "/os_boot.sh " + DATA + "/rc_block.sh " + DATA + "/openstationd 2>&1; "
+                    + "echo --- os-boot.log ---; tail -n 12 " + DATA + "/os-boot.log 2>/dev/null; "
+                    + "echo --- boot.log ---; tail -n 15 " + DATA + "/boot.log 2>/dev/null; "
+                    + "echo --- ps ---; ps -ef 2>/dev/null | grep -E 'os-boot|openstationd' | grep -v grep; "
+                    + "echo --- logcat ---; logcat -d -t 200 2>/dev/null "
+                    + "| grep -Ei 'os-boot|openstationd|permissive|avc: denied' | tail -n 12; "
+                    + "echo --- end ---";
+            String out = sanitize(adb.shell(cmd, 20).stdout);
+            if (!out.trim().isEmpty()) {
+                log.log("---- диагностика фазы 2 ----");
+                log.log(out);
+                log.log("----------------------------");
+            }
+        } catch (Exception e) {
+            log.log("Диагностика фазы 2 недоступна: " + brief(e));
         }
     }
 

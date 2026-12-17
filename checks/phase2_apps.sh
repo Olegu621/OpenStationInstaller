@@ -48,6 +48,15 @@ run_case() (
     }
     pidof() {
         [ "$1" = openstationd ] || unexpected "pidof $*"
+        if [ "$scenario" = daemon_never ]; then return 1; fi
+        if [ "$scenario" = daemon_late ]; then
+            tries=0
+            [ -f "$state/pid_tries" ] && tries=$(wc -l < "$state/pid_tries")
+            if [ "$tries" -lt 3 ]; then
+                printf 'x\n' >> "$state/pid_tries"
+                return 1
+            fi
+        fi
         if [ "$scenario" = daemon_gone ] && [ -f "$state/seen_pid" ]; then return 1; fi
         : > "$state/seen_pid"
         printf '123 456\n'
@@ -240,6 +249,8 @@ check launch_bad_rc 1 'не подтвердил запуск'
 check changed 1 'При завершении OpenStation'
 check vanished 1 'При завершении не найден пакет'
 check daemon_gone 1 'При завершении openstationd'
+check daemon_late 0 PHASE2_DONE
+check daemon_never 1 'openstationd не запущен'
 check remote_only 0 '[WARN]'
 
 # Pass the script's real output across the shell/Java boundary, not a second mock.

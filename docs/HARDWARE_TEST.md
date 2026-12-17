@@ -435,3 +435,41 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   exit 0 is seen but the station has not rebooted after 30 s, the app logs
   `Фаза 1 завершена, но перезагрузка не началась — отправляю reboot` and sends
   `reboot` over ADB.
+
+## 10. Gate 45: phase 2 must outwait the cold-boot os-boot chain
+
+- **Why**: run 17.12 06:37 was the first run to reach phase 2. After the phase-1
+  reboot the app read exit 0 and `sys.boot_completed=1` at 06:35:38; phase 2 pushed
+  both APKs, installed them (`Success`), selected the IME and started HOME
+  (`Status: ok`), but its 30-second `openstationd` check failed at 06:36:27 with
+  `[phase2][ERROR] openstationd не запущен`. The station's cold-boot chain
+  (`openstation.rc` at `boot_completed=1` → `/odm/bin/os-boot`, which flips SELinux
+  via Mali → `/data/local/openstation/os_boot.sh` → `rc_block.sh` → `openstationd`)
+  may simply not have finished in the first ~50 seconds after boot; the run log has
+  no station diagnostic to distinguish a slow chain from a broken one.
+- **New behaviour**: `phase2.sh` logs `Ожидание openstationd (до 4 минут после
+  перезагрузки)` and polls `pidof openstationd` for up to 120 × 2 s. On success the
+  existing snapshot contract (`AB_IME`, `AB_LAUNCHER`, `AB_DEFAULT_IME`, `AB_HOME`,
+  `AB_DAEMON`, `PHASE2_DONE`) and the `:8080` LISTEN check (now up to 60 s) are
+  unchanged. A daemon that is still missing after 4 minutes fails phase 2, as before.
+- **Failure diagnostics**: if `Phase2Result.verify` rejects the phase-2 reply, the
+  app logs a `---- диагностика фазы 2 ----` block (read-only ADB shell, 20 s):
+  `getenforce`, `sys.boot_completed`, `init.svc.os-boot`, pid of `os-boot` and
+  `openstationd`; `ls -lZ` of `/odm/bin/os-boot`, `/odm/bin/permissive`,
+  `/odm/etc/init/openstation.rc`, `$DATA/os_boot.sh`, `$DATA/rc_block.sh`,
+  `$DATA/openstationd`; tails of `$DATA/os-boot.log` and `$DATA/boot.log`; `ps`
+  lines for `os-boot`/`openstationd`; and the last 12 `logcat` lines matching
+  `os-boot|openstationd|permissive|avc: denied`.
+- **What proves success**: `Фаза 2: оба APK, клавиатура, домашний экран и openstationd
+  проверены`, `AB_DAEMON=<pid>`, `PHASE2_DONE`, `Порт :8080 слушает`, and
+  `OpenStation 2.0.3 установлен. Веб-пульт: http://<ip>:8080/#wizard`.
+- **If diagnostics show**:
+  - `OSBOOT_SVC=running`, `OSBOOT_PID` present, `getenforce=Permissive` yet no
+    daemon — look at `boot.log` tail for the daemon's own error and `ps` for a
+    crash loop;
+  - `OSBOOT_SVC=running`, `getenforce=Enforcing` — os-boot is still retrying the
+    Mali flip; if it never reaches Permissive, the next gate must inspect
+    `os-boot.log` (flip attempts) and `logcat` AVC denials;
+  - `OSBOOT_SVC=stopped`, no pid, no `os-boot.log` — `start os-boot` did not run or
+    the binary failed before logging; check the rc label/context and init logs in
+    the `logcat` block.

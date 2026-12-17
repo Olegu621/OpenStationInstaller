@@ -483,6 +483,15 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p2.contains("PHASE2_DONE"),
                 "missing permissions or verification in phase2.sh");
 
+        // After the phase-1 reboot, phase 2 reached the daemon check within ~50 s of
+        // boot_completed while os-boot had not finished making SELinux permissive and
+        // rc_block.sh had not launched openstationd yet (run 06:37). A 30-second wait
+        // failed a station that was still coming up.
+        check("phase2.sh: ждёт openstationd до 4 минут после перезагрузки",
+                p2.contains("wait_for 120 2 daemon_running")
+                        && p2.contains("Ожидание openstationd (до 4 минут"),
+                "phase2.sh waits too little for openstationd after cold boot");
+
         // The ADB key must travel as a file: inlining the ~500-byte key into a
         // RootBridge command failed with "Команда root-bridge слишком длинная" and
         // the station never received the key at all (run 04:34).

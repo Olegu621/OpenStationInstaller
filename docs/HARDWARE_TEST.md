@@ -391,3 +391,23 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   service.adb.tcp.port` = `5555`, and `http://<ip>:8080/#wizard` must all be alive; the
   boot chain is `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` (permissive) →
   `/data/local/openstation/os_boot.sh` → `rc_block.sh` (mounts, openstationd, guard).
+
+## 8. Gate 43: expectations for the next run
+
+- **No false AUTH noise**: while waiting for phase 1, the journal may show the 60-second
+  progress line, but must not show `ADB: станция требует авторизацию ключа` from subnet
+  scans (`scanHosts`/`awaitPhase1` probe with a silent logger). A real prompt on the TV
+  can still appear on an actual station connection.
+- **Hold line is compact**: the pre-exploit hold echo keeps
+  `PRE_PROV/PRE_ADB/PRE_DEV/PROV/ADB_EN/DEV_EN/SUW_RC/UPD_RC/DIS`; on 0921 the protected
+  updater is reported as `UPD=protected` instead of dumping a `SecurityException`
+  stack trace. Any other package error is truncated to 120 characters. The hold is
+  considered OK when `PROV=0`, `ADB_EN=1`, `SUW_RC=0` and (`UPD_RC=0` or `UPD=protected`).
+- **Phase 1 progress**: during the up-to-20-minute wait the journal logs every 60 s
+  `Фаза 1: жду станцию (<N> с из 1200; ADB отвечает/недоступен) — перезагрузка 0921
+  занимает до 5 минут`. The absence of `Фаза 1 завершена с кодом 0` before the log upload
+  is not a failure if the last lines are `PHASE1_DONE` and the station is rebooting.
+- **Never disable `com.yandex.tv.services.platform`**: the 17.12 report on YNDX-00053
+  rev5 confirmed that disabling it on 0921 breaks adbd startup and can bootloop. It must
+  stay enabled; `phase1.sh` excludes it from `PKGS_DISABLE` and removes only its brick
+  device-admin receiver.

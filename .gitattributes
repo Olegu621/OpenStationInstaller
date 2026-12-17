@@ -1,0 +1,11 @@
+# Keep scripts LF; never normalize PEM/keys or binary assets.
+*.sh text eol=lf
+*.pem -text
+*.key -text
+*.json -text
+*.apk binary
+*.so binary
+*.onnx binary
+*.bin binary
+*.dex binary
+*.jar binary

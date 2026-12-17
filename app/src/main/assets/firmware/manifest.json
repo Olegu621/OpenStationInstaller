@@ -1,0 +1,25 @@
+{
+  "name": "OpenStation Max",
+  "device": "yandexstation_2",
+  "version": "2.0.3",
+  "autonomous": true,
+  "changelog": "OpenStation Max v2.0.3 — кнопка «Вернуть заводской misc» в веб-панели и на ТВ. Восстанавливается только сохранённый аппаратный профиль. Добавлены проверка резервной копии и подтверждение перед перезагрузкой. Если профиль не удалось определить, доступен ручной выбор. Пропажа звука сама по себе больше не служит основанием для рекомендации TI.",
+  "buildTimeUtc": "12/12/2026 17:34:38",
+  "files": {
+    "daemon": {
+      "fileName": "openstationd",
+      "size": 6087688,
+      "sha256": "237432b516834f8313aabe54e8a0d83dd57ce568308089fd5181d1548c27dff0"
+    },
+    "launcher": {
+      "fileName": "OpenStationLauncher.apk",
+      "size": 31646140,
+      "sha256": "75e7b0cf407716add6b0491e1b241cb3aecce7c4f64ef73033fbe6f63ecb2c35"
+    },
+    "ime": {
+      "fileName": "OpenStationIME.apk",
+      "size": 818703,
+      "sha256": "e52df66d84f776b0b7cfe453549bf3c7aab94caa4cd845c4a3d0087f3a9346c1"
+    }
+  }
+}

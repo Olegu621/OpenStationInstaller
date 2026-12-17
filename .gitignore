@@ -1,0 +1,18 @@
+# Build outputs
+build/
+.gradle/
+app/build/
+**/build/
+*.iml
+.idea/
+
+# Machine-specific settings
+local.properties
+
+# Working/recon directory (large, includes third-party dumps and logs)
+work/
+
+# Local logs and screenshots
+*.log
+ui-*.png
+NVIDIA Corporation/

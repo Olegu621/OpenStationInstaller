@@ -1,0 +1,206 @@
+--- a/app/src/main/java/dev/openstation/installer/DeviceSelfTestActivity.java
++++ b/app/src/main/java/dev/openstation/installer/DeviceSelfTestActivity.java
+@@ -117,4 +117,9 @@
+         line("DeviceSelfTest start");
+         try {
++            testReviewValues();
++        } catch (Throwable t) {
++            check("Локальная проверка значений", false, t.getClass().getSimpleName());
++        }
++        try {
+             testBleCodec();
+         } catch (Throwable t) {
+@@ -147,4 +152,17 @@
+         }
+         line("SELFTEST RESULT: " + (allPass ? "PASS" : "FAIL"));
++    }
++
++    private void testReviewValues() {
++        check("SSID equal", SetupOrchestrator.apReadbackMatches("Lab", "Lab"), "equal");
++        check("SSID other", !SetupOrchestrator.apReadbackMatches("Lab", "Other"), "other");
++        check("SSID null", !SetupOrchestrator.apReadbackMatches("Lab", null)
++                && !SetupOrchestrator.apReadbackMatches(null, null), "null");
++        check("length 9", SetupOrchestrator.plausiblePassphrase("123456789"), "valid length");
++        check("length 7", !SetupOrchestrator.plausiblePassphrase("1234567"), "too short");
++        check("masked", !SetupOrchestrator.plausiblePassphrase("*********"), "masked");
++        check("grepValue", "ok".equals(InstallerEngine.grepValue("A=1 STATUS=ok\r\n", "STATUS="))
++                && InstallerEngine.grepValue("EMPTY= ", "EMPTY=") == null
++                && InstallerEngine.grepValue(null, "STATUS=") == null, "fields");
+     }
+ 
+--- a/app/src/main/assets/scripts/phase2.sh
++++ b/app/src/main/assets/scripts/phase2.sh
+@@ -30,8 +30,6 @@
+         *Success*) return 0 ;;
+         *INSTALL_FAILED_UPDATE_INCOMPATIBLE*|*INCONSISTENT_CERTIFICATES*)
+-            say "Переустановка $pkg после несовпадения подписи"
+-            pm uninstall "$pkg" >/dev/null 2>&1 || true
+-            pm install -g -d "$apk"
+-            return $?
++            say "[ERROR] Подпись $pkg отличается. Автоматическое удаление отключено для сохранения данных."
++            return 1
+             ;;
+         *)
+--- a/app/src/main/java/dev/openstation/installer/SetupOrchestrator.java
++++ b/app/src/main/java/dev/openstation/installer/SetupOrchestrator.java
+@@ -205,7 +205,2 @@
+     private volatile int bleShape = BleProvisioner.SHAPE_AUTO;
+-    /**
+-     * Passphrase taken from Android's SoftAP readback instead of the generated one; null when
+-     * the generated key is in use. A refusal flips back to the generated key once.
+-     */
+-    private volatile String adoptedApPassphrase;
+     private volatile CountDownLatch bleSignal;
+@@ -263,3 +258,2 @@
+             bleShape = BleProvisioner.SHAPE_AUTO;
+-            adoptedApPassphrase = null;
+             bleSignal = new CountDownLatch(1);
+@@ -617,8 +611,5 @@
+ 
+-        // Gate 16: the station's own join attempt cannot be debugged over BLE (every cause
+-        // collapses into status 2), so prove the tunnel end-to-end before the station is
+-        // involved. A wrong AP readback or a dead tunnel fails here, with a useful message,
+-        // instead of 40 seconds later as a red ring.
++        // The profile is diagnostic only. The following probe checks the tunnel separately.
+         readShizukuHotspot(network, cfg);
+-        adoptActualApPassphrase(network, cfg);
++        // Never substitute a password obtained from the stored OEM configuration.
+         // Self-test DNS/HTTP probes originate from this phone before BLE; keep them from
+@@ -642,10 +633,3 @@
+ 
+-    /**
+-     * Logs the SoftAP configuration Android reports (not just what we requested). The
+-     * readback is only trusted when its SSID is the AP we started: on Samsung One UI
+-     * (observed on an S25, Android 15, gate 27) {@code getSoftApConfiguration()} returns the
+-     * OEM's saved default hotspot config («S25 пользователя Ю») while the framework keeps
+-     * running the config passed to {@code setSoftApConfiguration} — the station sees
+-     * «OpenStation», so the getter is not the running AP's ground truth there.
+-     */
++    /** A stored profile does not establish which settings the live hotspot applied. */
+     private void readShizukuHotspot(ShizukuNetwork network, Config cfg) {
+@@ -655,36 +639,12 @@
+             boolean ours = apReadbackMatches(cfg.wifiSsid, storedSsid);
+-            String passphrase = "?";
+-            if (status.has("ap_passphrase_match") && !status.isNull("ap_passphrase_match")) {
+-                passphrase = status.optBoolean("ap_passphrase_match") ? "совпадает" : "ДРУГОЙ";
++            if (!ours) {
++                log("Shizuku: сохранённый SSID отличается или неизвестен. Параметры активной точки не подтверждены.");
++                return;
+             }
+             int security = status.optInt("ap_security", -1);
+-            log("Shizuku: точка доступа — SSID «" + storedSsid
+-                    + "», band " + status.optInt("ap_band", -1)
+-                    + ", channel " + status.optInt("ap_channel", -1)
+-                    + ", security " + security
+-                    + ", hidden " + status.optString("ap_hidden", "?")
+-                    + ", пароль " + passphrase
+-                    + ", bssid " + status.optString("ap_bssid", "?")
+-                    + ", клиентов " + status.optInt("clients", -1)
+-                    + ", clientControl " + status.optString("ap_client_control", "?")
+-                    + ", allow/block " + status.optInt("ap_allowed_clients", -1)
+-                    + "/" + status.optInt("ap_blocked_clients", -1)
+-                    + (ours ? "" : " — это НЕ наша точка: Android вернул сохранённый"
+-                            + " OEM-конфиг, работающая точка «" + cfg.wifiSsid + "»"));
+-            // SoftApConfiguration security: 0 OPEN, 1 WPA2_PSK, 2 WPA3_SAE_TRANSITION,
+-            // 3 WPA3_SAE. The typed WPA record is only PSK, so on a WPA3 AP its config
+-            // cannot match the station's PSK_SAE/SAE scan entry — only the hash path can.
+-            // These warnings describe the AP only when the readback is actually ours.
+-            if (!ours) {
+-                // The fields above belong to another config; do not warn about them.
+-            } else if (security == 0) {
+-                log("ВНИМАНИЕ: точка поднята без защиты (security 0) — станция построит"
+-                        + " OPEN-сеть; WPA2 на точке не включился");
++            log("Shizuku: сохранённый SSID совпадает. Это не подтверждает параметры работающей точки.");
++            if (security == 0) {
++                log("В сохранённом профиле указана открытая сеть. Проверьте защиту активной точки.");
+             } else if (security == 2 || security == 3) {
+-                log("ВНИМАНИЕ: точка в режиме WPA3 (security " + security + ") —"
+-                        + " типизированная WPA-запись не совпадёт со сканом станции;"
+-                        + " рабочий путь — UNKNOWN+hash при видимом SSID");
+-            }
+-            if (!status.optString("client_ids", "").isEmpty()) {
+-                log("Shizuku: клиенты точки доступа — " + status.optString("client_ids"));
++                log("Сохранённый профиль поддерживает WPA3. Проверьте режим совместимости активной точки.");
+             }
+@@ -696,44 +656,3 @@
+ 
+-    /**
+-     * Adopts the passphrase Android actually stored for the SoftAP when it differs from the
+-     * requested one, but only if the readback describes the AP we started (same SSID). OEM
+-     * images occasionally accept {@code setSoftApConfiguration} but run the AP with a
+-     * different key; the BLE join then fails with status 3 WRONG_WIFI_PASSWORD. The
+-     * SSID check matters: on Samsung One UI the getter returns the OEM's saved hotspot
+-     * config — another SSID with another key (gate 27, phone log 02:36) — and adopting that
+-     * key made a working AP look like a wrong password. The journal never prints the key.
+-     */
+-    private void adoptActualApPassphrase(ShizukuNetwork network, Config cfg) {
+-        try {
+-            JSONObject status = new JSONObject(network.statusJson());
+-            if (!status.has("ap_passphrase_match") || status.isNull("ap_passphrase_match")) {
+-                log("Shizuku: Android не показал пароль точки доступа — сверка недоступна");
+-                return;
+-            }
+-            if (status.optBoolean("ap_passphrase_match")) {
+-                return;
+-            }
+-            String storedSsid = status.optString("ap_ssid", "");
+-            if (!apReadbackMatches(cfg.wifiSsid, storedSsid)) {
+-                log("Shizuku: Android вернул конфиг другой точки («" + storedSsid + "», не «"
+-                        + cfg.wifiSsid + "») — это сохранённый OEM-конфиг, а не работающая"
+-                        + " точка; пароль станции не подменяю");
+-                return;
+-            }
+-            String actual = status.optString("ap_passphrase", "");
+-            if (!plausiblePassphrase(actual)) {
+-                log("ВНИМАНИЕ: точка доступа хранит другой пароль, но прочитать его нельзя"
+-                        + " (длина " + actual.length() + "); станции уйдёт исходный");
+-                return;
+-            }
+-            log("ВНИМАНИЕ: Android сохранил точке другой пароль — передаю станции"
+-                    + " фактический пароль точки доступа (длина " + actual.length() + ")");
+-            cfg.stationPassword = actual;
+-            adoptedApPassphrase = actual;
+-        } catch (Exception e) {
+-            log("Shizuku: сверка пароля точки доступа недоступна: " + InstallerEngine.brief(e));
+-        }
+-    }
+-
+-    /** True when Android's SoftAP readback describes the AP we asked it to start. */
++    // SSID equality is a comparison only. Stored settings do not identify a live AP.
+     static boolean apReadbackMatches(String requestedSsid, String storedSsid) {
+@@ -1058,14 +977,2 @@
+                             : ""));
+-                    // A passphrase adopted from Android's SoftAP readback is a guess: an OEM
+-                    // dump can describe a stored config that is not the running AP (gate 27,
+-                    // Samsung One UI). Status 3 WRONG_WIFI_PASSWORD is exactly what a wrong
+-                    // PSK produces, so flip back to the generated key once and give the
+-                    // remaining pass a real chance.
+-                    if (bleStationRefused && adoptedApPassphrase != null
+-                            && adoptedApPassphrase.equals(cfg.stationPassword)) {
+-                        log("BLE: станция отклонила пароль, взятый из настроек Android —"
+-                                + " возвращаю сгенерированный пароль точки доступа");
+-                        cfg.stationPassword = cfg.wifiPassword;
+-                    }
+-                    adoptedApPassphrase = null;
+                     restartBleAfterRefusal(cfg);
+--- a/app/src/main/assets/scripts/phase1.sh
++++ b/app/src/main/assets/scripts/phase1.sh
+@@ -184,3 +184,3 @@
+         else
+-            rm -f "$DATA/backup/rc_local.sh.clean" "$DATA/backup/rc_local.sh"
++            die "Invalid rc_local backup. Original retained for manual inspection."
+         fi
+@@ -314,3 +314,12 @@
+             mount -o rw,remount /vendor 2>/dev/null || mount -o remount,rw /vendor
+-            cp -f "$DATA/hardvol_passthrough.xml" "/vendor/etc/${hv}.tmp"
++            cp -f "$DATA/hardvol_passthrough.xml" "/vendor/etc/${hv}.tmp" || {
++                audio_rc=$?
++                say "[ERROR] Audio XML copy failed ($audio_rc). Recording metadata only."
++                for inspect_path in /vendor /vendor/etc "/vendor/etc/$hv" "/vendor/etc/$hv.tmp" "$DATA/hardvol_passthrough.xml"; do
++                    ls -ldZ "$inspect_path" 2>&1 || :
++                    if [ -L "$inspect_path" ]; then readlink "$inspect_path" || :; fi
++                done
++                mount | grep vendor || :
++                exit "$audio_rc"
++            }
+             chown 0:0 "/vendor/etc/${hv}.tmp" 2>/dev/null || true

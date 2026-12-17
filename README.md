@@ -1,0 +1,696 @@
+# OpenStation Installer
+
+Android-приложение (`dev.openstation.installer`), которое превращает сброшенную
+Yandex Station Max в станцию с OpenStation 2.0.3 — без ПК, роутера и ручных
+ADB-команд. Всё делает телефон: точка доступа, локальный DNS, поддельный сервер
+Quasar с настоящим сертификатом, BLE-провижининг станции, установка OTA 0921,
+включение ADB, root и установка OpenStation.
+
+## Что уже реализовано
+
+- **BLE-провижининг** (`ble/BleProvisioner`): скан advertisement'ов с
+  manufacturer id 2309 / device type 2, GATT-сервис `664578b6-…`, запись
+  `{"plaintext":"<base64 TLV>"}`, приём статусов 0–7/100–109. Внутри base64 —
+  компактная TLV-запись, которую разбирает нативный
+  `decryptBlePlainTextCredentials` станции (смещение `0x3954b1c` в
+  `libquasar_daemons.so`; тот же формат строит официальное приложение в
+  `tw2.c`): `[wifiType]` → для WPA/OPEN `[len]ssid` → `[len]password` →
+  `[len]x_token_code`; для `UNKNOWN` вместо SSID идут 2 байта little-endian
+  `String.hashCode(ssid) % 32767`. Это **не protobuf** — прежняя
+  proto3-запись давала на железе `100 STARTED` → `1 SOMETHING_WENT_WRONG`.
+  Кодек и фрейминг проверены самотестом (`ble/BleSelfTest`, golden-векторы TLV).
+- **Точка доступа** (`net/HotspotController` + `HotspotShell`): root-путь через
+  `app_process`, SoftAP 2.4 ГГц WPA2, интернет телефона раздаётся клиентам.
+  Без root — Shizuku-путь (`net/shizuku/*`): user service создаёт тестовую сеть
+  198.18.77.0/30, поднимает SoftAP, HEV/SOCKS-туннель и подсовывает станции DNS
+  `198.18.77.2`; нужен Android 13+ и arm64.
+- **Локальная сеть для станции** (`net/RootNetSetup`): iptables DNAT
+  station:53 → gateway:5354 (любой адрес), :80/:443 → gateway:8080/8443 только для
+  трафика на сам шлюз — остальной интернет станции проходит насквозь; IPv4 forwarding.
+- **DNS** (`net/LocalDnsServer`): UDP+TCP, хайджек `quasar.yandex.net`,
+  `quasar.yandex.ru`, `scbh.yandex.net`, `updater.mobile.yandex.net`,
+  `quasar.s3.yandex.net` (A → IP точки доступа, AAAA → пусто), остальное —
+  в реальный upstream (интернет через телефон).
+- **Поддельный Quasar** (`net/QuasarServer`): TLS с сертификатом
+  `quasar.yandex.net` из кит-набора (публичная цепочка Comodo, станция доверяет
+  без патча CA), `/check_updates`, `/allow_update`, `/confirm_update`,
+  `/get_sync_info` с включением ADB (`remoteActivation`, `network:true`,
+  `com.yandex.tv.services.platform` `adbEnabled/developmentSettingsEnabled`),
+  раздача ZIP с Range/206. Плюс: `X-Start-Time` на `/generate_204` (станция ставит
+  часы по этому эндпоинту), подавление апдейта для станции, уже стоящей на 0921 или
+  на другой платформе, 403 на все прочие пути (как в кит-гайде), PKCS12-хранилище
+  (на Android нет JKS).
+- **Прошивка** (`ota/OtaRepository`, `ota/OtaDownloader`): скачивание официального
+  `5000000921.zip` (883 745 882 Б, SHA-256 `8bb2df2f…`) с докачкой, проверкой
+  размера и SHA-256, маркер `.verified`; импорт через SAF.
+- **Оркестратор** (`SetupOrchestrator`) и UI (`AutoSetupActivity`): автоопределение
+  режима (root через `su` или Shizuku), стадии HOTSPOT/SERVERS → BLE → WAITING_OTA
+  → ADB → INSTALL, вайклок, foreground service, отмена с полной уборкой.
+  Экран — одна кнопка «Настроить станцию»: точка доступа всегда называется
+  «OpenStation», пароль генерируется на каждый запуск и не редактируется
+  (полей SSID/пароля в UI нет); если прошивка не скачана, кнопка сначала
+  скачивает её и сама продолжает настройку.
+- **Установка** (`InstallerEngine`, существовавший): ADB-хост, эксплойт
+  root-bridge/permissive (0921, ядро 4.9.113), фаза 1 (rc_local с автозапуском
+  `openstationd` и ADB-сторожем), ребут, фаза 2 (OpenStation 2.0.3).
+- **Самотест на устройстве** (`DeviceSelfTestActivity`): BLE-кодек (TLV
+  golden-векторы), DNS, маршруты Quasar, OTA Range и проверка цепочки
+  сертификатов против `root-aaa.pem`; запуск
+  `adb shell am start -n dev.openstation.installer/.DeviceSelfTestActivity`.
+
+## Сборка
+
+```bat
+D:\Android\claude-ds\env.cmd
+start /low /wait /b gradle --console=plain -q :app:assembleDebug
+```
+
+APK: `app/build/outputs/apk/debug/app-debug.apk` (~98 МБ, бо́льшая часть — ассеты
+Алисы/эксплойта).
+
+## Порядок работы на железе
+
+См. `docs/HARDWARE_TEST.md`. Кратко: телефон с root (`su`) или Shizuku
+(Android 13+, arm64, запущен и выдан доступ), мобильный интернет,
+скачанная/импортированная прошивка 0921, сброшенная станция Max рядом.
+Дальше — «Автонастройка» в приложении.
+
+## Статус
+
+- Волны 2–4 и аудиты: root- и Shizuku-режимы собраны; gate 12 по всему дереву
+  (`BUILD SUCCESSFUL`, компиляция всех правок) и on-device самотест на эмуляторе
+  (API 28) — `SELFTEST RESULT: PASS`: DNS, маршруты Quasar (`/get_sync_info`,
+  `/check_updates`, s3 → 403, `/generate_204`), OTA Range и цепочка против
+  `root-aaa.pem` прямыми проверками подписей X.509 (blacklist эмуляторного образа
+  остаётся INFO; саботаж с неверным якорем даёт FAIL). UI-гейтинг проверен:
+  «Старт» заблокирован без root/Shizuku, статус объясняет причину. FGS на
+  устройстве: во время ручного поиска `KeepAliveService isForeground=true`,
+  после операции сервис снят (owner-refcount).
+- Аудит движка установки закрыт: ADB-ключ публикуется в формате
+  `android_pubkey` (524 Б, как `adb keygen`; харнесс 23 проверки + саботаж
+  exponent/length → FAIL), `shell()` без exit-кадра возвращает −1, `CLSE` не
+  считается подтверждением записи (fake-adbd харнесс 14 проверок), установка
+  требует сборку 0921 и до ветвления `adbRoot`, провал permissive фатален, маркер
+  попытки ставится после доставки эксплойта, фаза 2 проверяется по состоянию
+  системы, `waitForBoot` пересканирует подсеть при смене lease (харнесс 11
+  проверок), ручной адрес фильтруется `looksLikeMax`.
+- Аудит оркестратора закрыт: старт/стоп AP, iptables, серверов и Shizuku
+  сериализованы одним `RESOURCE_LOCK`; уборка снимает interrupt и джойнится до
+  `onFinished`; смерть Shizuku замечается в ожидании OTA/ADB; вейклок 3 ч с
+  продлением; FGS по владельцам (setup/ota/import/manual). Аудит манифеста:
+  FGS берётся на UI-потоке, постоянный отказ Bluetooth/локации ведёт в настройки
+  приложения, SAF-grant удерживается на время импорта.
+- Закрыты находки аудитов: BLE (`ssid_hash_code % 32767`, watchdog 330 с, чтение
+  wifiList до connect, `x_token_code`, отказ от повтора чанка после ошибки
+  callback); OTA (хэш `.part` до замены, `.bak`-защита, строгие 200/206, пречек
+  места, отзывчивая отмена); сеть (gateway-scoped DNAT, 403 на неизвестные пути,
+  `X-Start-Time`, подавление апдейта); Shizuku (монитор живости/маршрута, fd PFD,
+  неблокирующий stop); оркестратор (поворот во время импорта, ваклок загрузки,
+  identity-CAS загрузчика, гейт Android 13).
+- Gate 14–15 (2026-12-14): официальное приложение «Дом с Алисой» отреверсено
+  (`work/re/apps/dom-alisoy`) — облачный путь шлёт только `ciphertext/C/M`
+  (серверное шифрование с OAuth), открытый текст остаётся dev-веткой; формат
+  открытого текста станции — TLV, не protobuf. Кодек переписан, UI сведён к
+  одной кнопке с фиксированной точкой доступа «OpenStation»; сборка gate 15
+  `BUILD SUCCESSFUL`, on-device `SELFTEST RESULT: PASS` (включая BLE-кодек).
+- Gate 16 (2026-12-14): на железе станция приняла TLV (`status 100 STARTED`),
+  но через ~43 с ответила `status 2 CANNOT_CONNECT_TO_THE_WIFI`. Все причины
+  отказа станция сворачивает в один код, а ADB на этом этапе нет, поэтому
+  добавлена диагностика до вовлечения станции: из эталонного AliceBridge
+  портированы `neighbors()` (транзакция 4: `ip -4 neigh show dev <ap>`) и
+  `probe()` (транзакция 6: сквозная проверка туннеля — DNS UDP+TCP через
+  `198.18.77.2:53`, пустой AAAA, обычный DNS и HTTP `HEAD /generate_204` →
+  `204`); `status()` теперь читает из Android реальный SoftAP-конфиг
+  (`ap_ssid`/`ap_band`/`ap_security`/`clients`). Оркестратор логирует readback
+  и результат пробы после `awaitShizuku()` (проба падает — прогон падает с
+  понятной причиной) и раз в 5 с печатает изменения таблицы соседей во время
+  ожидания BLE. Версия user service поднята до 1000004, чтобы Shizuku
+  перезапустил процесс с новыми транзакциями. Сборка `BUILD SUCCESSFUL`,
+  on-device `SELFTEST RESULT: PASS`; проверка на станции — следующий прогон.
+- Gate 17 (2026-12-14): прогон gate 16 повторил `status 2` при зелёной пробе
+  туннеля и верном readback точки. По smali 0921 (`tf1/a`, `wifinder/*`)
+  `status 2` — это таймаут ожидания состояния станции с совпадающими SSID и
+  типом защиты (матч срабатывает уже на AUTHENTICATING/SAVED, не только на
+  COMPLETED): станция строит WifiConfiguration прямо из TLV (SSID + PSK),
+  делает addNetwork/enableNetwork, а WRONG_PASSWORD/TIMEOUT/UNKNOWN
+  сворачивает в тот же код. Добавлена телеметрия ассоциации: счётчики TUN-моста
+  (`Shizuku: через туннель от станции N пакетов`) во время ожидания BLE, первый
+  (даже пустой) снимок соседей, лог собственного `wifiList` станции (видит ли
+  она «OpenStation»), и при отказе BLE — `apTelemetry()` (транзакция 7:
+  sysfs-счётчики AP-интерфейса rx/tx/errors, `ip -4/-6 neigh`, отфильтрованные
+  `dumpsys wifi`, `dumpsys tethering`, logcat hostapd/wpa_supplicant/AP-STA).
+  Версия user service 1000005. Сборка `BUILD SUCCESSFUL`, on-device
+  `SELFTEST RESULT: PASS`; диагностический прогон на станции — следующий.
+- Gate 18 (2026-12-14): два прогона gate 17 упали ещё до Wi-Fi (GATT 62; затем
+  таймаут чтения `wifiList` оставил очередь GATT занятой, и запись TLV
+  отвергалась — единственный повтор через 150 мс не успевал). Исправлено:
+  sysfs-счётчики читаются через `FileInputStream` (были пустыми), `shell()`
+  сливает stdout параллельно с ожиданием процесса (dumpsys/logcat упирались
+  в заполненную трубу и терялись), запись TLV ждёт освобождения очереди ATT
+  с backoff до 12 с, попыток BLE-подключения 6, после отказа станции вся
+  BLE-настройка повторяется до двух раз в пределах тех же 5 минут. `status()`
+  дополнительно логирует `clientControl`, auto-shutdown, MAC-randomization и
+  allow/block-списки SoftAP; `apTelemetry()` — `ip -s link`. Уточнена
+  семантика `status 2` (матч на старте ассоциации) и формат `wifiList`
+  (`[{"ssid","signal","secure"}]`). Версия user service 1000006. Сборка
+  `BUILD SUCCESSFUL`, on-device `SELFTEST RESULT: PASS` (21 проверка, включая
+  чтение sysfs и слив 200-КБ вывода `shell()` — оба места, которые молча
+  ломались в прогоне gate 17).
+- Gate 18b (2026-12-14): журнал теперь показывает, что станция делает после
+  подключения, и сам ставит диагноз при отказе. `QuasarServer` и
+  `LocalDnsServer` получили необязательный listener; оркестратор (root и
+  Shizuku) пишет `Станция: GET /get_sync_info -> 200` и `Станция: DNS
+  quasar.yandex.net (тип 1)`, по разу на уникальную комбинацию
+  метод+путь+код / имя+тип. Чтение `wifiList` теперь отвечает, видит ли станция
+  «OpenStation» в своём сканировании; при отказе join печатается одна строка
+  `Shizuku: вердикт — …` (нет кадров / кадры без клиента / был AP-STA-CONNECTED
+  и deauth / станция дошла до сети), а hostapd-окно logcat ограничено временем
+  запуска точки, чтобы строки прошлых прогонов не искажали вывод. Мёртвая
+  GATT-сессия (status 62/8) теперь тоже повторяется, до 3 проходов в пределах
+  5 минут. Самотест проверяет срабатывание и дедупликацию listener'ов и фильтр
+  лога (27 проверок, `SELFTEST RESULT: PASS`); чистый BLE-самотест гоняется и
+  на host-JVM без Android-классов (совпадение SSID в `wifiList`). APK
+  98 733 220 Б, SHA-256
+  `f4913ea022d9eddd003ab0925aba4de0eaa772d478f9de1ead28f2470d86c57f`.
+- Gate 19 (2026-12-14): по второму проходу smali/native установлено, что станция
+  принимает две формы учётных данных и идёт по разным путям: WPA+SSID —
+  прямой путь (сеть из TLV, `hidden=true`), UNKNOWN+хеш SSID — сеть берётся из
+  собственного сканирования станции (`hidden=false`, тип защиты из scan entry;
+  официальное приложение шлёт именно UNKNOWN+hash для видимой сети, а
+  типизированную запись с SSID — только когда сеть помечена скрытой, `qrl.g`).
+  Нативный парсер хранит
+  хеш как беззнаковый 16-битный LE (`ldurh`), JNI читает его со знаком
+  (`ldrsh`) — то есть `(short)(ssid.hashCode() % 32767)` совпадает со станцией
+  (для «OpenStation» −24417 = `0xA09F`). Перед записью приложение до 30 с
+  опрашивает `wifiList` станции: видит «OpenStation» → UNKNOWN+hash, не видит →
+  WPA+SSID (отсутствие SSID в списке само является диагнозом радиоуровня),
+  `secure=false` — предупреждение об открытой точке. Каждый повтор после
+  отказа станции меняет форму, так что один прогон проверяет оба пути; статус
+  логируется с временем после записи (<2 с — промах хеша, ~20–30 с — таймаут
+  ассоциации), а `wifiList` продолжает читаться во время попытки подключения.
+  Прочитанный у точки пароль сверяется с переданным (`ap_passphrase_match`) и
+  при расхождении фактический пароль уходит станции; вердикт при отказе несёт
+  форму и задержку статуса. Сборка `BUILD SUCCESSFUL`, on-device
+  `SELFTEST RESULT: PASS` (28 проверок). APK 98 798 193 Б, SHA-256
+  `cbed52431cc6587a8b18a8402d0f29f6eb8c8f05e104280c607f934425b2721c`.
+- Gate 20 (2026-12-14): найдена и исправлена ошибка в wi-fi типе записываемой
+  записи. Нативный парсер станции (`0x3954b1c`) декодирует байт типа как
+  `OPEN=0, WEP=1, WPA=2, UNKNOWN=3, NONE=4` и уже потом перекладывает его в
+  protobuf-номера (`OPEN→2, WEP→0, WPA→1`); прежняя таблица в коде была
+  protobuf-нумерацией, поэтому типизированная (WPA+SSID) запись уходила байтом
+  `1` — станция строила конфигурацию **WEP** (key management NONE + WEP-ключи)
+  и не могла подключиться к WPA2-PSK точке: это конкретная причина отказов
+  gates 16–18 на типизированном пути. Исправлены константы кодека и
+  эталонные векторы (`02047465737402707700`, `AgR0ZXN0AnB3AA==`, OPEN
+  `0001610000`, токен `020474…`); самотест теперь проверяет и литеральные
+  байты типа (0/1/2/3/4). Путь UNKNOWN+hash (байт 3) был корректен и не
+  менялся. То же изменение выбирает WPA+SSID и тогда, когда станция видит точку,
+  но помечает её `secure:false` (hash-путь построил бы из её scan-entry OPEN-сеть);
+  вердикт при отказе теперь печатает и `secure`. Повтор переключается с WPA на
+  UNKNOWN только если станция действительно видела SSID и не пометила точку
+  открытой (та же проверка `preferHashPath`, что и в AUTO): иначе hash-путь без
+  записи в её сканировании или с OPEN-записью невозможен, и повтор остаётся на
+  WPA+SSID, не тратя попытку. Readback Shizuku теперь
+  предупреждает и о режиме точки: `security 0` (без защиты) и `security 2/3`
+  (WPA3) — типизированная WPA-запись всегда PSK и не совпадёт со сканом
+  PSK_SAE/SAE, так что для WPA3 рабочий путь только UNKNOWN+hash. Перед записью
+  журнал печатает `TLV: wire-тип 3 (UNKNOWN)…` / `wire-тип 2 (WPA)…` и первые
+  байты записи — по этой строке следующий прогон на железе сам докажет, какой
+  байт ушёл станции (пароль и токен в неё не попадают); самотест сверяет
+  журнальный аксессор `tlvRecord` с теми же эталонными байтами, что уходят в
+  запись, а сама полезная нагрузка собирается обёрткой того же массива записи
+  (`plaintextJsonForRecord`), поэтому журнал и провод физически не могут
+  разойтись. Дополнительно `work/codec-crosscheck/` сверяет кодек на хосте с
+  дословной записью официального `tw2.c`: 5 типов × 5 SSID (включая кириллицу)
+  × 4 пароля × 3 токена = 300 случаев, 0 расхождений; независимый декодер
+  `work/codec-crosscheck/StationView.java`, написанный по смещениям нативного
+  парсера, читает обе производственные записи (`type=3 hash=-24417 …` /
+  `type=2 ssid=OpenStation …`, все поля сходятся); саботаж (копия кодека с
+  прежним `WPA=1`) роняет самотест на `wire type of WPA`, текущие исходники —
+  `OK`. Сборка `BUILD SUCCESSFUL`, on-device `SELFTEST RESULT: PASS`
+  (28 проверок; после чистой установки без скачанной прошивки — 25, три
+  Range-проверки честно помечаются `INFO: прошивка не готова`). Проверен и путь
+  обновления оператора: gate-17 → gate-20 через `adb install -r` (та же подпись,
+  `Success`), после него самотест `PASS` (25 проверок). APK 98 798 771 Б, SHA-256
+  `563bb4e8e1212b79b174067971618918c80c6875bafc116379410acba808c61c`.
+- Gate 21 (2026-12-14): hardware-лог 13:39 показал, что станция **подключилась** к
+  точке доступа (DNS и TCP через 198.18.77.2, `Станция: GET /check_updates -> 200`),
+  а через ~20 с после записи сообщила `status 1 SOMETHING_WENT_WRONG`. То есть
+  исправление wire-байта gate 20 сработало: это уже не отказ Wi-Fi, а следующий
+  этап (обновление/регистрация). Найдена и закрыта несовместимость: станция
+  использует `http://<fallbackIp>/…` как fallback для скачивания OTA, а
+  plain-HTTP-listener приложения отвечал 301-редиректом на HTTPS (кит-сервер
+  отдаёт оба протокола одинаково). Теперь HTTP отдаёт те же маршруты Quasar,
+  включая OTA с Range/206; самотест проверяет `HTTP OTA Range: 206` и
+  `HTTP /check_updates: 200` (32 PASS с прошивкой, 26 на чистых данных). Кроме
+  того, ошибка станции после выхода в сеть (станция уже прислала DNS/HTTP, даже
+  если 0921 не прислала 101) больше не игнорируется: приложение сразу завершает
+  прогон с понятным сообщением, а не висит 90 минут и не тратит ещё два
+  5-минутных BLE-прохода — повтор больше не обходит дедлайн 5 минут.
+  Поскольку 0921 в BLE не всегда шлёт 101/102/108, подтверждением подключения
+  считается и 5-секундное окно DNS/HTTP-трафика станции — длинная загрузка
+  OTA не обрезается 5-минутным BLE-бюджетом.
+  `check_updates` теперь логирует `version`/`platform` и `offer`/`no-update`
+  (без device id и токенов), поэтому следующий прогон покажет, видит ли станция
+  уже 0921 и был ли выдан манифест. APK 98 799 849 Б, SHA-256
+  `f868b5d5609256743a4d7e97e65b883249cbc4bf9e775b3e59132c8e81b73809`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate21.apk`.
+- Gate 22 (2026-12-14, phone log 15:05): станция впервые прислала
+  `status 101 NETWORK_CONNECT_OK` (+6.2 с после записи) — прежняя запись
+  «0921 не шлёт 101» неверна, 101 приходит. Через 20.1 с после записи она
+  сообщила `status 1 SOMETHING_WENT_WRONG`, и приложение **само остановилось**
+  (Shizuku-сеть снята, wake lock отпущен), т.е. fail-fast работает. Причина
+  status 1 сузилась до регистрации на бэкенде: после 101 станция делает
+  `/register`, а наш сервер отвечал на него 403. Кит (`equasar_server.py`)
+  проксирует `/register` в Яндекс, но станции **всегда** отвечает
+  `{"message":"allvalid","status":"ok"}`; там же комментарий, что заглушка
+  «OK» на месте реального ответа заставляет колонку ругаться «что-то не так».
+  Добавлено: `/register` → `allvalid`; остальные незнакомые пути quasar-хостов
+  теперь проксируются по TLS в реальный бэкенд (small-body, лимиты 64 КБ /
+  1 МБ, таймауты 6/10 с), при сбое — локальный `{"status":"ok"}` вместо 403;
+  телеметрия (`/glagol/`, `/telemetry`, `/metrics`) отвечается локально.
+  Самотест: `HTTPS /register: 200` + `allvalid` — **34 PASS, 0 FAILED**,
+  `SELFTEST RESULT: PASS`. Кнопка «Скачать лог» (SAF + редакция секретов)
+  уже в дереве (`LogExport`), доступна на обоих экранах. APK 98 802 496 Б,
+  SHA-256 `e258ea972b8af7665fae82dd1a9ae573dec76e3c609657fa9ee1e2d97d5b0df6`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate22.apk`.
+- Gate 23 (2026-12-14, разбор лога gate 22): причина `status 1` найдена —
+  это **паспортная авторизация**, а не `/register` и не OTA. Журнал gate 22 не
+  содержит ни одного запроса `/register`: после 101 станция разрешает
+  `oauth.yandex.ru` (16:03:08) и идёт на `87.250.251.227:443` (этот адрес
+  резолвится в oauth.yandex.ru) в 16:03:09, а через 13.8 с после 101 сообщает
+  status 1. По декомпилированному коду status 1 может прийти только из
+  `PASSPORT_AUTHORIZATION_FAILED` (ошибки Wi-Fi дают status 2), в
+  `tf1.a.a` он строится из `AUTH_FAILED` — таймаута обмена кода x-token
+  (15 с в `kn.s`), а код станция берёт из BLE-записи (`BleCredentials.g()`
+  — поле `x_token_code`). Наше приложение пишет пустой код; официальное
+  приложение всегда получает x-token из аккаунта и без него настройку не
+  начинает (`qrl.java`: «Can't get xTokenCode»). Исправление gate 23:
+  сертификат кита покрывает `oauth.yandex.ru`, `login.yandex.ru` и
+  `mobileproxy.passport.yandex.net`, и та же цепочка уже принимается станцией
+  (её принял `check_updates` по TLS), поэтому эти имена добавлены в DNS-перехват,
+  а `QuasarServer` отвечает на них локально: `POST /token` → синтетический
+  `access_token`, `login.yandex.ru/info` → синтетический аккаунт. В Яндекс
+  ничего не пересылается. В журнал пишется безопасная строка
+  `passport oauth.yandex.ru POST /token grant_type=… code_len=…` (сам код
+  не логируется). Самотест: `HTTPS oauth /token` + `access_token`,
+  `HTTPS login /info` + `id`, строка журнала и отсутствие кода в журнале —
+  **38 PASS, 0 FAILED**, `SELFTEST RESULT: PASS`; саботаж (замена ответов на
+  `{"status":"ok"}`) даёт ровно два FAIL и `SELFTEST RESULT: FAIL`.
+  APK 98 803 148 Б, SHA-256
+  `77ca85827ecef362c3e2880ab59ef47fc87421e66c53dd7c4eff26b789c9bdf6`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate23.apk`.
+- Gate 24 (2026-12-14, phone log 20:04): паспортный обход gate 23 сработал на
+  железе: `passport oauth.yandex.ru POST /token` → статусы 102, 104, 109, 103 →
+  станция скачала OTA (~883 МБ, GET 200/206) и загрузилась в 0921, ADB ответил
+  `uid=2000(shell)`; но **эксплойт ядра не прошёл**:
+  `RESULT: init_task not confirmed; abort` / `bridge: scan phase failed; NO writes done`
+  — это документированный в ките временный сбой Mali-reclaim, и кит повторяет
+  именно его (20 попыток, бюджет 600 с, backoff `2 3 5 5 10 10 15 20` с,
+  таймаут попытки min(остаток, 300) с). Наше приложение делало одну попытку
+  через ~20 с после загрузки станции и запирало её до перезагрузки. Gate 24:
+  перед первой попыткой ждём uptime 150 с (`/proc/uptime`), затем повторяем
+  только две терминальные строки (`bridge: reader bring-up failed`,
+  `bridge: scan phase failed; NO writes done`, плюс `RESULT: init_task not
+  confirmed`); любая другая ошибка, таймаут или обрыв — без повтора. Перед
+  попыткой `pidof root-bridge` должен быть пуст. После чистого исчерпания
+  бюджета замок `max_attempt_<boot>` снимается (кит доказывает, что записей не
+  было), и установку можно запустить снова без перезагрузки; неоднозначный
+  исход замок сохраняет. Самотест: backoff/бюджет/таймаут/пауза —
+  **44 PASS, 0 FAILED**, `SELFTEST RESULT: PASS`; саботаж (сдвиг индекса
+  backoff) даёт `FAIL: Эксплойт: backoff …` и `SELFTEST RESULT: FAIL`.
+  APK 98 805 600 Б, SHA-256
+  `955be9cdf756bfdaeee007c7c0c09e22ace49be7caff2d25d0d240515d359c99`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate24.apk`.
+- Gate 25 (2026-12-14, phone log 20:51): ретраи gate 24 сработали — эксплойт
+  **прошёл** (`scan: 5689 pages, 2 hits`, `init_cred PA 0x26cb268 uid=0`,
+  `bridge: writing ids=0 caps=0x3fffffffff`, `worker READY`). Но первая же
+  команда `id; cat /proc/self/status…` не получила ответа: `esc-bridge` — это
+  не shell, а командный loop кита с builtins `\cat`, `\ls`, `\dmesg`, `\stat`,
+  `\chmod`, `\chown`, `\write`, `\append`, `\cache-probe`, `\sid`; обычные
+  команды разрешены только после `\sid shell`, а отказ печатается в stderr,
+  который `shell,v2` отдаёт отдельным потоком — наш pump его выбрасывал.
+  Исправление: мост переведён на `esc-shell` — штатный путь кита
+  (`root-bridge esc-shell < install-run.sh`), бинарник сам пишет
+  `shell: exec /system/bin/sh (root, u:r:shell:s0, stdio inherited)`. Баннера
+  READY у esc-shell нет, поэтому первая команда служит проверкой готовности:
+  она ждёт в pipe и исполняется, как только поднимется sh; SID ожидается
+  `u:r:shell:s0` (или init). stderr (id 2) теперь сливается в журнал. В
+  фатальные строки shell-режима добавлены `RESULT: scan phase failed`,
+  `shell: cred write failed`, `shell: exec failed`, `shell: read-back check
+  failed`; повторяются по-прежнему только документированные «NO writes done».
+  Самотест: **44 PASS, 0 FAILED**, `SELFTEST RESULT: PASS`. APK 98 805 500 Б,
+  SHA-256 `50c5310ead431020dec4860c09d5cdd1463c884d373183f6d68c7909c3478538`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate25.apk`.
+- Gate 26 (2026-12-15, phone log 00:09:50): прогон gate 25 на железе дошёл до
+  `Runtime root получен` + `SELinux Permissive` + ADB-ключ и передал 56 МБ
+  (openstationd, onnxruntime, sherpa, silero, encoder), а на decoder.onnx умер:
+  `канал 7 закрыт станцией до подтверждения записи (Connection reset)`, затем
+  девять секунд `ECONNREFUSED` — при том что станция продолжала отвечать
+  `GET /tv/api/v4/settings -> 200` и `POST /tv/api/v4/updates -> 200`.
+  Причина: adbd не упал, а **остановлен**. В 0921 `service adbd … disabled` —
+  его поднимают только USB-триггеры, а `init.usb.rc` содержит
+  `on property:sys.usb.config=none … stop adbd`. После сброса USB-конфига
+  (UsbDeviceManager при перезапуске system_server) adbd остаётся остановленным,
+  и сам не возвращается. Именно на такой случай в ките есть короткий USB-сторож,
+  который делает `setprop sys.usb.config adb; start adbd`.
+  Правки gate 26: (1) убран преждевременный `pm disable-user
+  com.yandex.launcher.updaterapp` (добавка прошлого агента за 19 с до падения) —
+  phase1.sh делает то же самое в точке кита, уже под собственным сторожем;
+  (2) новый `scripts/adbd_guard.sh` кладётся до эксплойта и запускается с
+  root-шела сразу после permissive: отделённый `setsid`-шелл, живёт по
+  `$DATA/tmp_guard.pid`, смотрит только `init.svc.adbd` и поднимает
+  остановленный adbd (`service.adb.tcp.port=5555`, `sys.usb.config adb`,
+  `start adbd`), не трогая работающий; (3) политика передач — 9 попыток с
+  backoff `2 3 5 8 12 20 30 45` с, `connectPushClient` ждёт adbd до 45 с
+  (gate 25 сдавался за 9 с); (4) каждое переподключение сверяет
+  `/proc/sys/kernel/random/boot_id` и обрывает прогон
+  `StationRebootedException`, если станция перезагрузилась; (5) фаза 1 больше
+  не исполняется через ADB-сокет: она делает `stop`/`start` (перезапуск
+  system_server) и гарантированно рвёт adbd — теперь запускается отделённый
+  враппер `( sh os_phase1.sh …; rc=$?; echo $rc > phase1.exit; [ rc=0 ] &&
+  reboot ) &`, приложение опрашивает `phase1.exit`, при ошибке выкладывает
+  `install-phase1.log` в журнал, а успех сам перезагружает станцию;
+  (6) `openstation.rc` явно делает `start adbd` на `sys.boot_completed=1`,
+  чтобы фаза 2 всегда имела ADB (в gate 31 заменено на `restart adbd` — см.
+  ниже: `start` не перезапускает уже работающий adbd). Самотест: **71 PASS, 0 FAIL**,
+  `SELFTEST RESULT: PASS`; саботаж (20000 → 15000) дал ровно
+  `FAIL: ADB push: backoff 2..45 с … — 2000 3000 5000 8000 12000 15000
+  30000 45000 45000` и `SELFTEST RESULT: FAIL`, затем откат и зелёный прогон.
+  APK 99 239 121 Б, SHA-256
+  `72cc5e036543300c961a85b4ff3bbc7bd3f248c6f45b1075da534c4f679d6ff4`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate26.apk`.
+- Gate 27 (2026-12-15, лог оператора 01:25): фаза 1 умирала на необязательной
+  правке `/vendor` (`cp: /vendor/etc/hardvol_ti.xml.tmp: No such file or
+  directory`) под `set -e`, а приложение не показывало ошибку — `awaitPhase1`
+  терял исключение и висел до 20 минут; в 01:40:40 перезапущенный adbd уже не
+  знал ключа установщика, и станция показала запрос авторизации ADB; сторож
+  adbd падал, если каталога `$DATA` ещё не было. Правки: (1) весь блок
+  `/vendor` (hardvol_sy/ti и device_volume_tables) — best-effort: ни одна
+  ошибка не валит фазу, причины пишутся в `$DATA/audio_patch.failed`,
+  диагностика (`ls -ldZ`, `readlink`, `mount`) остаётся в логе, а openstationd
+  применяет passthrough через bind-mount, как и при read-only `/vendor`;
+  (2) `awaitPhase1` сохраняет причину (`IOException` с хвостом
+  `install-phase1.log`) и бросает её после `finally`; (3) `startAdbdGuard`
+  создаёт `$DATA`, убирает старый pid, проверяет наличие скрипта и подтверждает
+  запуск строкой `AB_GUARD_ALIVE`/`AB_GUARD_NO_LOG`; (4) ключ ADB —
+  `os_adb_key.txt` кладётся в `$TMP` вместе со скриптами, phase1 возвращает его
+  в `/data/misc/adb/adb_keys` перед `stop`, после загрузки и перед
+  `PHASE1_DONE` (с чтением назад), а `adbd_guard.sh` делает то же перед каждым
+  подъёмом adbd; `publishAdbKey` проверяет вхождение (`AK=`) и `ro.adb.secure`,
+  а не только код возврата; (5) резервная копия `rc_local` больше не удаляется
+  при ошибке; (6) конфликт подписи APK в фазе 2 не удаляет пакет автоматически;
+  (7) в самотест добавлены проверки `apReadbackMatches` (SSID, null),
+  `plausiblePassphrase` (8–63, маска) и `grepValue`. Самотест на
+  `emulator-5556`: **78 PASS, 0 FAIL**, `SELFTEST RESULT: PASS`; саботаж
+  (`grepValue` перестаёт обрывать поле по пробелу) дал ровно
+  `FAIL: grepValue — fields` и `SELFTEST RESULT: FAIL`, затем откат и зелёный
+  прогон. APK 99 239 850 Б, SHA-256
+  `e003498217d6a87f4f756b4ecd1e2527784cb92140d9de8a4d1461db862f5eb3`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate27.apk`.
+- Gate 27b (2026-12-15, аппаратный прогон 04:34, лог
+  `OpenStation-20261215-044719.txt`): прогон впервые прошёл весь путь до payload —
+  BLE, OTA 0921, перезагрузка, ADB, root, permissive, `AB_GUARD_STARTED`/`ALIVE`, —
+  и залил 71 МБ, но умер на `ym_app.tar.gz`: станция закрыла канал
+  (`Connection reset`), после чего 45 с `ECONNREFUSED` на `:5555`, а одиночная
+  попытка переподключения бросила исключение и оборвала установку. В том же
+  прогоне `publishAdbKey` не сработал: `Не удалось добавить ключ ADB: Команда
+  root-bridge слишком длинная` (ключ ~500 Б вставлялся в команду дважды). Правки:
+  (1) ключ кладётся файлом `$TMP/os_adb_key.txt` ещё до эксплойта (`stageAdbKey`),
+  а команда публикации стала короткой и файловой (`grep -qxFf … || cat …`,
+  обратное чтение `grep -cxFf …`) — лимит root-bridge больше не участвует;
+  (2) `adbd_guard.sh` проверяет не только `init.svc.adbd`, но и реальный
+  TCP-листенер (`/proc/net/tcp`, порт 5555 = `:15B3`): если adbd «running», но
+  порт потерян (рестарт USB-конфигурации без `service.adb.tcp.port`), после двух
+  подряд плохих замеров делает `restart adbd`; остановленный поднимает, как
+  раньше, и никогда не делает `stop adbd`/`sys.usb.config none`;
+  (3) переподключение в `pushAssetsResilient` и `runWithPushReconnect` больше не
+  обрывает прогон на одном неудавшемся 45-секундном окне — попытки идут до
+  исчерпания бюджета 9 попыток, а `StationRebootedException` по-прежнему
+  прерывает всё сразу. Самотест на `emulator-5556`: **79 PASS, 0 FAIL**,
+  `SELFTEST RESULT: PASS`; саботаж двух новых проверок (`:15B3` → `:15B3x`,
+  `grep -qxFf` → `grep -qf`) дал ровно два FAIL — контракт сторожа и команду
+  ключа, — затем откат и зелёный прогон. APK 99 240 850 Б, SHA-256
+  `0e82dfbf28964c1b3a6c6f6c4a70eeae7e8294abdf18e735ce5b13785cf15603`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate27.apk` (перезаписана).
+  Перед следующим прогоном станцию нужно обесточить: на этой загрузке попытка
+  root уже засчитана.
+- Gate 27c (2026-12-15, аппаратный прогон 05:38, лог
+  `OpenStation-20261215-053830.txt`): прогон дошёл до фазы 1 — ключ ADB
+  опубликован (`вхождений: 1`), payload залит полностью, фаза 1 запущена, — и
+  умерла на первом же `setprop`: `setprop: failed to set property
+  'persist.adb.tcp.port' to '5555'` → exit 1 (property_service отклонил запрос из
+  root-shell даже при `enforce=0`; приложение корректно показало
+  `Фаза 1 завершилась с ошибкой (код 1)` и хвост лога). Правки: (1) новый
+  `set_prop_soft` для `persist.adb.tcp.port`, `service.adb.tcp.port`,
+  `persist.sys.usb.config` — если `setprop` отклонён, для `persist.*` значение
+  пишется прямо в `/data/property/<name>` (legacy-подстраховка: Android 9 читает
+  такие файлы только при сбое консолидированного `persistent_properties`, а ADB
+  после ребута поднимает `openstation.rc`), фаза продолжается, а не падает; (2) необязательные `chmod`/`chown`/`cp` фазы 1
+  (переписанные `users/0.xml`, `settings_global.xml`, `/data/property`, копия
+  `firmware_manifest.json` в самом конце) стали best-effort — сбой прав или
+  косметической копии больше не убивает уже успешную установку.
+- Gate 28 (2026-12-15, дизайн и сборка): интерфейс переведён на программную
+  дизайн-систему `Ui.java` (тёмная палитра, скруглённые карточки со штрихом,
+  ripple-кнопки с градиентом, пилюля прогресса, рисованный знак станции, шаговый
+  рельс из шести этапов с подписями); `AutoSetupActivity` закреплена в портрете и
+  получила страничную прокрутку с ограниченным окном лога — на низких экранах
+  кнопки и лог больше не обрезаются; подписи шагов в рельсе центрируются
+  относительно узлов (у `TextPaint` для `StaticLayout` снят `Align.CENTER`,
+  который уводил каждую строку к x=0). Самотест на `emulator-5556` с этим APK:
+  **80 PASS, 0 FAIL**, `SELFTEST RESULT: PASS`; саботаж проверки `set_prop_soft`
+  (`set_prop_soft … 5555` → голый `setprop`, счётчик точных строк) дал ровно
+  `FAIL: phase1.sh: свойства adb не валят фазу (set_prop_soft)` и
+  `SELFTEST RESULT: FAIL`, затем откат и зелёный прогон. Экран проверен
+  скриншотами на 480×853dp и 360×640dp: на узком экране страница открывается
+  с заголовка (первый проход фокуса прокручивал её в середину — добавлен
+  повторный `scrollTo(0,0)` через 600 мс), трек прогресса виден и на нуле.
+  Добавлена адаптивная иконка запуска (`res/mipmap-anydpi-v26`, vector с тем же
+  знаком «вещание со станции»); на лончере эмулятора отображается корректно.
+  APK 99 247 644 Б, SHA-256
+  `62d7adbbf9fc4a436445c983fad1c3039b319cee0f838e316f02e5954071575a`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate28.apk`.
+- Gate 29 (2026-12-15, надёжность и диагностика): `QuasarServer` распознаёт
+  TLS-отказ станции (`unknown_ca` / `certificate_unknown` / `bad_certificate`),
+  один раз пишет в журнал понятную строку и **прерывает ожидание OTA** с
+  ошибкой-подсказкой: цепочке `eMudhra→AAA` станция не доверяет; на прошивке
+  новее 0921 (например, 5000000939) нужен заводской откат на 0896, а на
+  0921/1.56 сброс не обязателен — он сам может изменить trust store. Раньше
+  это выглядело как общий таймаут до 90 минут. `phase2.sh` после установки
+  проверяет оба пакета OpenStation и ждёт TCP-порт панели `:8080` (hex `1F90`,
+  до 30 с; порт — предупреждение, пакеты — ошибка). `phase1.sh` выставляет
+  `adb_enabled=1` и переводит финальные `setprop` на `set_prop_soft`;
+  `rc_block.sh` пишет `boot.log` на дозапись. Исправлены комментарии: Android 9
+  хранит `persist.*` в консолидированном `persistent_properties` (per-name
+  файлы — только fallback), а AOSP 9 `adbd_auth_verify` перечитывает
+  `adb_keys` при каждой проверке подписи. Самотест на `emulator-5556`:
+  **81 PASS, 0 FAIL** (`SELFTEST RESULT: PASS`); саботаж детектора
+  (`return true` → `return false`) дал ровно 1 FAIL и `SELFTEST RESULT: FAIL`,
+  затем откат и зелёный прогон. APK 99 248 085 Б, SHA-256
+  `7d31606edae3c31c706e22f880d6c5be85aba632bad09da1ea96bde8f2abbd0e`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate29.apk`.
+- Gate 30 (2026-12-15, точность подсказки и устойчивый самотест): сообщение
+  `unknown_ca` больше не утверждает «прошивка новее 0921» как факт — TLS-alert
+  не содержит сборку. Текст называет оба случая: на прошивке новее 0921
+  (например, 5000000939) нужен заводской откат на 0896/USB, а на 0921/1.56
+  сброс не обязателен — он сам может изменить trust store. Проверка
+  `Quasar listener: сброс кэша…` получила короткий retry (150 мс × 3) после
+  наблюдённого флейка keep-alive; саботаж `resetNotifications` (no-op) даёт
+  ровно этот FAIL. Самотест на `emulator-5556`: **82 PASS, 0 FAIL**; саботаж
+  текста подсказки (`5000000939` → `5000000000`) — ровно 1 FAIL, после отката
+  снова зелено. APK 99 248 353 Б, SHA-256
+  `c7052e5bece08cb0e5cd8a938acb8e9da54043b3ea2ebe38b971b66b0a825664`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate30.apk`.
+- Gate 31 (2026-12-15, гарантия ADB после перезагрузки): `openstation.rc` теперь
+  делает `restart adbd`, а не `start adbd` на `sys.boot_completed=1`. К моменту
+  `boot_completed` adbd обычно уже запущен (phase 1 выставляет
+  `persist.sys.usb.config=adb`, и USB-триггер поднимает его в USB-режиме), а
+  `start` для работающего сервиса — no-op: выставленный строкой выше
+  `service.adb.tcp.port=5555` до демона не доходил, и TCP-ADB появлялся только
+  после stop/start от `rc_block.sh`. Это ровно тот race, который решает
+  собственная строка кита: его `persistence/adbd_tcp.rc` (hardware-proven,
+  ставится в `/odm/etc/init/`) содержит `setprop service.adb.tcp.port 5555` +
+  `restart adbd`. Самотест на `emulator-5556`: **82 PASS, 0 FAIL**
+  (`SELFTEST RESULT: PASS`), включая новый
+  `openstation.rc: перезапускает adbd после загрузки`; саботаж (возврат на
+  `start adbd`) дал ровно
+  `FAIL: openstation.rc: перезапускает adbd после загрузки — openstation.rc does not restart adbd after setting the TCP port`
+  и `SELFTEST RESULT: FAIL`, после отката снова зелено. APK 99 248 412 Б,
+  SHA-256 `13e362c4611e82f86aaf164add9eaf6a7ec4f051537dc70dd947fd48c0d33471`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate31.apk`.
+- Gate 32 (2026-12-15, реальный путь персистентности): фаза 1 больше не выбирает
+  `/vendor/bin/rc_local.sh` — на 0921 раздел `/vendor` защищён dm-verity, и правка
+  rc_local «не работает на 0921» по собственной документации PC-флешера
+  (`work/recon/from_flasher/README.md:152`, `НОВЫЕ-МЕТОДЫ.md:387`), а проба записи
+  может «успевать» из page cache. Прогон 05:38 именно так ушёл в `/vendor`, хотя
+  рядом правки `/vendor` уже падали, — и станция осталась без сохраняемого
+  автозапуска. Теперь `VENDOR_RC_PERSIST=0` и всегда ставится проверенная китом
+  цепочка `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` → `os_boot.sh`;
+  `VENDOR_RW` остаётся только для best-effort правки аудио. Вторая правка:
+  `rc_block.sh` при старте удаляет устаревший `pause_usb_guard` — иначе фаза 1,
+  упавшая между `touch` и снятием флага, навсегда выключала ADB-сторож на
+  последующих загрузках (ровно окно падения 05:38). Самотест на
+  `emulator-5556`: **84 PASS, 0 FAIL** (`SELFTEST RESULT: PASS`, 10:05), включая
+  `phase1.sh: персистентность всегда через /odm` и
+  `rc_block.sh: снимает устаревший pause_usb_guard при старте`. Совмещённый
+  саботаж (`VENDOR_RC_PERSIST=1` и закомментированный `rm`) дал ровно эти два
+  FAIL, 82 PASS / 2 FAIL, `SELFTEST RESULT: FAIL`; после отката снова зелено, а
+  повторная сборка без изменений воспроизвела тот же SHA-256. APK 99 248 867 Б,
+  SHA-256 `ab4221f13f2add968ecb04571148ffa915a601b93eba9520ab3b597315d42dae`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate32.apk`; логи
+  `work/gate32-build.log`, `work/gate32-sabotage.log`.
+- Gate 33 (2026-12-15, команды фазы 2 и потеря ответа): фаза 2 проверяет
+  наличие обоих APK перед установкой и читает настройки текущего профиля Android.
+  Ошибка чтения не считается разрешением изменить настройку; при ней повторяется
+  только чтение. Разрешения приложений автоматически не выдаются, их может
+  потребоваться подтвердить в Android. Фаза 2 больше не трогает настройки USB/ADB.
+  Итоговый отчёт (оба пути APK, IME, HOME, openstationd) снимается в том же ответе
+  shell; без кода выхода результат неизвестен — ни сообщения об успехе, ни
+  автоматического повторного запуска установки. `checks/phase2_apps.sh` (JDK 17
+  в PATH): **32 сценария** с имитацией команд Android + **16 проверок** разбора
+  ответа, все прошли; `/odm`- и `restart adbd`-инварианты gate 31–32 на месте,
+  все четыре скрипта проходят `sh -n`. Саботаж на временных копиях дал ровно
+  `FAIL bad_rc: exit=0 expected=1`, `FAIL changed: exit=0 expected=1`,
+  `FAIL delayed: exit=1 expected=0` (`work/gate33-sabotage.log`). Самотест на
+  `emulator-5556` собранного APK: **84 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate33-selftest.log`). APK 99 249 387 Б, SHA-256
+  `2a9ba748f3df628fa90fe414d1f0a4afcd14f49c217c0f1ee54c04d5e7c12d5d`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate33.apk`; лог сборки
+  `work/gate33-build.log`. В APK проверены обновлённые `assets/scripts/phase2.sh`
+  (8611 Б) и класс `Phase2Result`. Это локальные проверки; стабильность Wi-Fi/ADB
+  на станции ими не доказана.
+- Gate 34 (2026-12-15, политика повторов эксплойта; логи 17:36 и 20:38): оба
+  аппаратных прогона потеряли adbd на 6–7-й попытке. Причина — наше отклонение
+  от кита: приложение повторяло `RESULT: init_task not confirmed; structural
+  fallback (diagnostic only):`, а `hybrid/station-max.sh`
+  (`bootstrap_transient_failure`) повторяет только две строки, доказывающие
+  «NO writes done» — `reader bring-up failed` и `scan phase failed; NO writes
+  done` (и их `bridge:`-варианты), — причём при любом другом `RESULT` в захвате
+  повтора нет. В 20:38 первая же попытка была `init_task` (останавливаться надо
+  было сразу), в 17:36 — вторая; после серии таких повторов adbd исчез, а на
+  0921 он `disabled` и сам не поднимается → `ECONNREFUSED`. Теперь
+  `RootBridge.isRetryableFailure` повторяет ровно четыре документированные
+  строки, а `init_task not confirmed` и остальные аварийные `RESULT: image base
+  not found / own task not located / ESC-SCAN FAILED / access fault / cred
+  re-check INVALID` — терминальные: установка останавливается, замок
+  `max_attempt_<boot>` сохраняется, экран говорит «выключите станцию из
+  розетки, включите снова и запустите установку ещё раз» (как
+  `НОВЫЕ-МЕТОДЫ.md:208`). Самотест APK на `emulator-5556`: **85 PASS / 0 FAIL**,
+  `SELFTEST RESULT: PASS` (`work/gate34-selftest.log`); саботаж (возврат
+  `init_task` в повторяемые) дал ровно
+  `FAIL: Эксплойт: повтор только двух документированных ошибок «NO writes done»`
+  и `SELFTEST RESULT: FAIL` (`work/gate34-sabotage.log`), после отката снова
+  зелено; хост-проверка `SetupResultText`: **6 checks passed**. APK 99 250 199 Б,
+  SHA-256 `bc7f03aed485465adea191700981b4bd6221182753aa2dca1f456e8884c36b06`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate34.apk`; лог сборки
+  `work/gate34-build.log`.
+- Gate 35 (2026-12-16, уточнение политики повторов и прав лаунчера):
+  `shell: cred write failed` повторяется только после строки
+  `cycle N: no reclaim after 24 blocks` (иначе это не transient-сбой); замок
+  `max_attempt_<boot>` снимается только при чистом исчерпании retryable-попыток,
+  а не после терминального `init_task`; апдейтер глушится `am force-stop` без
+  `pm disable`; в `phase2.sh` возвращены `pm install -g` и `pm grant`/`appops`
+  для лаунчера. Самотест: 87 PASS / 0 FAIL (`SELFTEST RESULT: PASS`).
+- Gate 36 (2026-12-16, узкое исключение для `init_task`): `RESULT: init_task
+  not confirmed` повторяется только если перед ним в том же захвате есть
+  `no reclaim` → `scan: read fail at` (то есть чтение упало до фазы записи;
+  `scanReadFailNoReclaim` / `isScanReadFailInitTask`). Остальные случаи
+  `init_task` по-прежнему терминальны. Самотест: 88 PASS / 0 FAIL.
+- Gate 37 (2026-12-16, живучесть фазы 1): `stop || true` и `start || true` в
+  `phase1.sh` — на 64-битной 0921 `stop` без аргументов падал на
+  `zygote_secondary`, и `set -e` убивал фазу 1 (лог 03:02). Перед
+  `pushPayload` — `killall -9 openstationd` и `rm openstationd`, иначе
+  перезапись бинарника упирается в ETXTBSY. Самотест: 89 PASS / 0 FAIL.
+- Gate 38 (2026-12-16, облачные settings гасили adbd): `QuasarServer`
+  перехватывает `/tv/api/v4/.../settings` (`isTvSettingsPath`,
+  `rewriteTvSettingsJson`, `gunzipLimited`): ответ апстрима переписывается
+  (`updatesV4Api=false`, `adbEnabled=true`, `adb_enabled=1`,
+  `development_settings_enabled=1`), иначе отдаётся локальный 200. Причина —
+  облачный ответ settings через BrickController выключал adbd. Самотест:
+  91 PASS / 0 FAIL.
+- Gate 39 (2026-12-16, permissive и остановка system_server): после
+  `esc-flip` синхронизируется `/sys/fs/selinux/enforce` (`echo 0` /
+  `setenforce 0`); если `stop` не остановил system_server за 20 с (лог 04:19),
+  fallback: `SIGSTOP` → правки → `SIGKILL` → `start` с проверкой нового PID.
+  Самотест: 92 PASS / 0 FAIL.
+- Gate 40 (2026-12-16, удержание до эксплойта): `holdProvisioningCommand()`
+  перед эксплойтом выставляет `device_provisioned=0` и делает `am force-stop`
+  setupwizard/updaterapp; повторяется на каждой попытке. Самотест: 93 PASS /
+  0 FAIL.
+- Gate 41 (2026-12-16, setupwizard отключён): к hold добавлены `pm disable-user
+  --user 0 com.yandex.tv.setupwizard` и `... .launcher.updaterapp`,
+  диагностика `PRE_PROV/PRE_ADB/PRE_DEV/PROV/ADB_EN/DEV_EN/SUW_RC/UPD_RC/DIS`
+  и повтор hold перед retry. Аппаратный прогон 19:45: `setupwizard` отключён
+  (`SUW_RC=0`), `updaterapp` защищён (`SecurityException: Cannot disable a
+  protected package`), но ADB пережил все 5 попыток эксплойта. Самотест:
+  93 PASS / 0 FAIL.
+- Gate 42 (2026-12-16, аудит против комплекта `12`): найдена и исправлена
+  ошибка `phase1.sh:725` — вызов несуществующей `warn` в ветке `SS_FALLBACK`
+  под `set -e` (exit 127); заменено на `say`. Самотест: 93 PASS / 0 FAIL.
+  APK 99 254 014 Б, SHA-256
+  `02b212d781672b39f4f0979cb9bceb5b29fa600d908aa2c526fb445966f5191a`.
+  Лог `OpenStation-20261216-194536.txt` разобран: ошибок нет, фаза 1 дошла до
+  конца (`PHASE1_DONE`, exit 0, штатный `reboot`), лог оборвался на 19:44:53 во
+  время перезагрузки станции — прогон шёл к успеху, а не падал. Две строки
+  `ADB: станция требует авторизацию ключа` в 19:39/19:40 — ложный шум от
+  сканирования подсети /24 (исправлено в gate 43).
+- Gate 43 (2026-12-17, тишина сканеров, protected updater, прогресс фазы 1):
+  (1) пробы подсети в `scanHosts`/`awaitPhase1` идут с `InstallerEngine.QUIET`
+  (`AdbClient.connect(..., logger)`), поэтому посторонние хосты на :5555 больше
+  не пишут в лог пользователя «станция требует авторизацию ключа»; опрос ADB в
+  `awaitPhase1` тоже без спама; (2) `holdProvisioningCommand()` распознаёт
+  защищённый апдейтер 0921: `Cannot disable a protected package` → один токен
+  `UPD=protected` вместо стектрейса, прочие ошибки обрезаются до 120 символов,
+  `updaterOk = UPD_RC=0 || UPD=protected` (self-test проверяет `cut -c1-120`,
+  `Cannot disable a protected package`, `UPD=protected`); (3) в `awaitPhase1`
+  каждые 60 с — строка прогресса `Фаза 1: жду станцию (<N> с из 1200; ADB
+  отвечает/недоступен) — перезагрузка 0921 занимает до 5 минут`. Проверки:
+  `SetupResultTextCheck` — 7 checks passed, `checks/phase2_apps.sh` — 32 сценария
+  + 16 проверок, `sh -n` всех четырёх скриптов — exit 0; самотест APK на
+  `emulator-5556`: **93 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate43-selftest.log`); команда hold отдельно прогнана в `sh` эмулятора
+  (компактный вывод, длинные ошибки обрезаны). APK 99 254 860 Б, SHA-256
+  `bd65499a2473d21867af4cfa49cc37f0b49251bead7f154a0916c19e88999b0f`,
+  копия на рабочем столе — `OpenStationInstaller-1.0.0-gate43.apk`; лог сборки
+  `work/gate43-build.log`.
+- На реальном железе (Station Max) end-to-end ещё не проверялось — протокол в
+  `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на железе до 0921 + ADB +
+  доставленного эксплойта; gate 25 дошёл до root + permissive и 56 МБ передач;
+  прогоны 17:36 и 20:38 дошли до эксплойта, но `init_task not confirmed` и
+  повторы этой строки убили adbd (исправлено в gate 34, уточнено в gate 36);
+  прогон 16.12 19:45 (gate 42) дошёл до `FLIP OK`, передал все ~75 МБ, выполнил
+  фазу 1 до конца и ушёл в штатную перезагрузку — лог оборвался, пока станция
+  грузилась. Фаза 2 на железе ещё не наблюдалась. Отдельно: отчёт 17.12 по
+  станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform` на 0921
+  нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён из
+  `PKGS_DISABLE` и это закреплено самотестом.
+- Разбор протоколов и доказательства: `docs/PIPELINE_RECON.md`.
+
+## Ограничения и риски
+
+- Сертификат действителен с 2026-10-20. Смягчено: сервер отдаёт `X-Start-Time`
+  на HTTP `/generate_204`, через который станция ставит часы. Если станция успела
+  перейти на HTTPS раньше — перезапустить её.
+- Первый ADB-коннект может потребовать подтверждения ключа на экране станции.
+- Эксплойт поддерживает только 0921 / Android 9 / ядро 4.9.113 / aarch64;
+  повторный запуск на том же boot запрещён (маркер `max_attempt_<boot_id>`).
+- Shizuku-режим требует Android 13+/arm64, запущенного Shizuku с выданным
+  доступом и отсутствия VPN; на MediaTek может понадобиться форк Shizuku с
+  исправленным UserService. С gate 16 перед BLE выполняется end-to-end проба
+  туннеля (`probe()`), так что мёртвый HEV-путь падает сразу и с причиной, а
+  не таймаутом на станции.
+- Если станция заведомо в радиусе, но не находится по BLE, первый подозреваемый —
+  флаг `neverForLocation` у `BLUETOOTH_SCAN`: часть ROM фильтрует рекламу. Тогда
+  пересобрать без флага и заново выдать разрешение на скан.
+- HEV-библиотека только arm64-v8a, поэтому на 32-битном телефоне Shizuku-режим
+  недоступен. В ZIP она не выровнена на 16 КБ: для Android 15+ с 16-КБ
+  страницами нужна пересборка с `zipalign -P 16`, станции (SDK 28) это не мешает.
+- APK подписан стандартным debug-ключом; вложенные launcher/IME подписаны тем же
+  сертификатом. Сохраняйте `debug.keystore`: при пересборке другим ключом
+  `pm install -r` на станции упадёт `INSTALL_UPDATE_INCOMPATIBLE`.
+- `DeviceSelfTestActivity` экспортирована для запуска через
+  `adb shell am start`; стороннее приложение может поднять её loopback-серверы,
+  но привилегированных действий там нет.
+- Сертификат: notBefore 2026-10-20 смягчён `X-Start-Time`; сроки истекают в
+  2028 (корень AAA) и 2029 (лист) — после этого kit и самотест потребуют
+  обновления.

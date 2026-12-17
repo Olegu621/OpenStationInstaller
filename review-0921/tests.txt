@@ -1,0 +1,31 @@
+JDK 17 / offline Gradle / :installer-core:check :preview:assembleDebug
+BUILD SUCCESSFUL
+
+mutations.py
+PASS rc1
+PASS disconnects
+PASS timeout
+PASS sequence
+PASS marker
+PASS tailIO
+DETECTED rc1 Exception in thread "main" java.lang.AssertionError: rc1
+DETECTED disconnects Exception in thread "main" java.lang.AssertionError: disconnects
+DETECTED timeout Exception in thread "main" java.lang.AssertionError: timeout
+DETECTED sequence Exception in thread "main" java.lang.AssertionError: sequence
+DETECTED marker Exception in thread "main" java.lang.AssertionError: marker
+DETECTED tailIO Exception in thread "main" java.lang.AssertionError: tailIO
+PASS SSID equal
+PASS SSID other
+PASS SSID null
+PASS length 9
+PASS length 7
+PASS masked
+PASS grepValue
+DETECTED SSID equal Exception in thread "main" java.lang.AssertionError: SSID equal
+DETECTED SSID other Exception in thread "main" java.lang.AssertionError: SSID other
+DETECTED SSID null Exception in thread "main" java.lang.AssertionError: SSID null
+DETECTED length 9 Exception in thread "main" java.lang.AssertionError: length 9
+DETECTED length 7 Exception in thread "main" java.lang.AssertionError: length 7
+DETECTED masked Exception in thread "main" java.lang.AssertionError: masked
+DETECTED grepValue Exception in thread "main" java.lang.AssertionError: grepValue
+All baseline checks passed. Detected 13/13 mutations.

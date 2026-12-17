@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Broadcast from the station": the same mark the in-app header draws with Canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:pathData="M24.56,47 A34,34 0 0,1 83.44,47"
+        android:strokeColor="#5CE08B"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M34.95,53 A22,22 0 0,1 73.05,53"
+        android:strokeColor="#5CE08B"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M43.61,58 A12,12 0 0,1 64.39,58"
+        android:strokeColor="#5CE08B"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M49.5,64 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0 Z"
+        android:fillColor="#5CE08B" />
+</vector>

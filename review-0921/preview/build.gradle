@@ -1,0 +1,14 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'dev.openstation.installer'
+ compileSdk 34
+ defaultConfig {
+  applicationId 'dev.openstation.installer.review0921'
+  minSdk 26
+  targetSdk 34
+  versionCode 1
+  versionName '1.0-preview'
+ }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation project(':installer-core') }

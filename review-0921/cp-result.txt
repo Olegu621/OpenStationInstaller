@@ -1,0 +1,8 @@
+sdk=28
+regular=0
+missing_leaf=0
+missing_parent=0
+cp: missing-dir/missing.tmp: No such file or directory
+absent_directory=1
+cp: bad 'no-source': No such file or directory
+absent_source=1

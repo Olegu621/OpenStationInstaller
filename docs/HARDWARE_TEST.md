@@ -1,0 +1,393 @@
+# Hardware test protocol — factory reset → 0921 → ADB → root → OpenStation
+
+Status: hardware-tested through the `0921 → ADB → root → payload → phase-1 launch` path
+(gates 23–27c, 2026-12-15). The 05:38 run exposed two last phase-1 blockers: a bare
+`setprop persist.adb.tcp.port` rejected for the shell caller (fixed by gates 28–29) and
+a false-positive `/vendor` write probe that selected the `rc_local.sh` boot hook, which
+does not survive a reboot on 0921 (fixed by gate 32 — persistence is always the
+kit-proven `/odm` chain). Gate 31 makes the post-reboot ADB follow the kit's proven
+`restart adbd`; gate 32 also drops a stale `pause_usb_guard` at boot. The next run uses
+the gate-32 expectations in section 7 to verify the end-to-end finish.
+Everything below follows the verified kit flows in
+`work/re/extracted/station-max/max-tutorial-kit` (README, AI-HANDOFF.md, hybrid/ADB-GUIDE.md)
+and the recovered BLE protocol in `docs/PIPELINE_RECON.md`.
+
+## 0. Prerequisites
+
+- Phone: **either** Android 11+ with root (`su`), **or** Android 13+ on arm64 with
+  Shizuku installed and running (started via wireless-debugging pairing or root) and the
+  API permission granted to OpenStation Installer; no VPN on the phone. Mobile data ON
+  (the station will use the phone's internet), Bluetooth ON, location ON.
+- Phone storage: ~1.5 GB free (the OTA ZIP is 883,745,882 bytes plus a `.part`).
+- The APK installed (`dev.openstation.installer`), all runtime permissions granted
+  (Bluetooth Scan/Connect, Location on ≤ Android 12, Notifications).
+- Station unplugged, then factory-reset per Yandex's procedure (hold the Alice button,
+  plug power while holding, wait for the yellow ring, release; wait for the greeting).
+
+## 1. Prepare the OTA (do this before the reset if the phone's internet is slow)
+
+The app downloads the official ZIP from
+`https://quasar.s3.yandex.net/yandexstation_2/ota/user/6b08cebf-…/5000000921.zip`
+and verifies size + SHA-256 (`8bb2df2f…13eee`), resuming after interruptions. There is
+no separate download button: if the file is not ready, the main button downloads it
+first and continues the setup automatically. A previously saved `5000000921.zip` can be
+imported through the small «Или импортировать файл прошивки» link.
+
+The status line must read `прошивка готова` before starting the station flow; the
+orchestrator refuses BLE provisioning without a verified file.
+
+## 2. Start the autopilot
+
+In the app: press the single button **«Настроить станцию»**. Nothing to fill in — the
+hotspot is always named `OpenStation`, its WPA2 password is generated for the run, and
+the same credentials are sent to the station over BLE. The app auto-selects the network
+mode and logs it: `Режим: root (su)` when `su` is available, otherwise `Режим: Shizuku`
+(both the button and the status line reflect this; with neither root nor Shizuku the
+button stays disabled with an explanation).
+
+Expected stage sequence in **root mode** (all logged with timestamps):
+
+| Stage | What happens | Success signal |
+|---|---|---|
+| HOTSPOT | `app_process` helper starts a 2.4 GHz WPA2 SoftAP | `TETHERED_IFACE=wlan…`, log shows gateway IP |
+| SERVERS | `LocalDnsServer` on :5354, `QuasarServer` on :8443/:8080 | both log their bind ports |
+| RULES | `RootNetSetup` DNATs station:53/80/443 to the gateway ports | `iptables -t nat -S` shows the chain |
+| BLE | scan for mfr id 2309 / type 2, connect, subscribe `status`, read `wifiList` up to 30 s, write `connect` with the chosen shape | `wifiList: «OpenStation» в сканировании станции есть` (or `НЕТ`), `Форма учётных данных: UNKNOWN+hash` / `WPA+SSID`, `Station status 100 (STARTED), +N ms после записи` |
+| — | station joins the hotspot | log `Station status 100 STARTED`, then `101 NETWORK_CONNECT_OK` when the join completes (observed 2026-12-14 15:05 at +6.2 s; some runs skip 101, so a 5-second window of station DNS/HTTP traffic also confirms the join). 102/103/105/107/108 are still unobserved; the terminal notification is `109 OK` |
+| WAITING_OTA | station calls `/check_updates`, downloads 884 MB from the phone | download progress on the station; phone log shows the byte count; the BLE stream ends with `109 OK` |
+| — | station reboots into `PPR1.180610.011.5000000921` | it re-joins the hotspot by itself |
+| ADB | station fetches `/get_sync_info` and enables adbd on 5555 | `InstallerEngine.discover()` finds it, probe shows build 5000000921 |
+| INSTALL | root exploit (root-bridge/permissive), phase1, reboot, phase2 | log ends with `OpenStation 2.0.3 установлен` |
+
+### 2a. Shizuku mode (phone without root)
+
+The stage order differs: the local servers must already listen when the station joins.
+
+| Stage | What happens | Success signal |
+|---|---|---|
+| SERVERS | `LocalDnsServer` on `127.0.0.1:5354` with answerIp `198.18.77.2`; `QuasarServer` on `:8443/:8080` | both log their bind ports |
+| SHIZUKU | shell user service creates the test network `198.18.77.0/30`, publishes DNS `198.18.77.2`, starts HEV/SOCKS and the WPA2 SoftAP | `Сеть Shizuku готова: интерфейс …, DNS 198.18.77.2:53` |
+| AP READBACK | `status()` reads what Android actually stored for the SoftAP, including `hidden` and a passphrase match against the requested key | `Shizuku: точка доступа — SSID «OpenStation», band 1, security 1, hidden false, пароль совпадает, клиентов …` |
+| PROBE | end-to-end through the tunnel: hijacked names over DNS UDP+TCP → `198.18.77.2`, AAAA empty, ordinary DNS works, `HEAD /generate_204` → `204` | `Shizuku: туннель в порядке — DNS [198.18.77.2] (UDP и TCP), HTTP HTTP/1.1 204 No Content`; a failure fails the run before BLE with `Туннель Shizuku не проходит проверку: …` |
+| BLE | same as root mode | `Station status 100 STARTED` |
+| WAITING_OTA | hijacked names resolve to `198.18.77.2`; HEV/SOCKS maps `198.18.77.2:443/80` → `127.0.0.1:8443/8080` and DNS 53 → `127.0.0.1:5354`; everything else exits through the phone's physical network. Every ~5 s the app logs changes of the AP neighbour table (`ip -4 neigh`): a station MAC with `lladdr` means it associated and took a DHCP lease | `Shizuku: соседи на точке доступа — 192.168.43.x lladdr … REACHABLE`, then station downloads 884 MB |
+| ADB | station subnet comes from the SoftAP address (`hotspotAddress()`, e.g. `192.168.43.0/24`) | probe shows build 5000000921 |
+| INSTALL | same as root mode | OpenStation 2.0.3 installed |
+
+There is no RULES stage: Shizuku mode has no iptables — HEV/SOCKS does the redirection.
+
+The station screen may ask to confirm the ADB key the first time (`unauthorized` in the
+log). If it does, allow it on the station; the app retries. If it never appears, the
+factory adbd accepted the key directly.
+
+Phase 1 publishes the installer's key into `/data/misc/adb/adb_keys` in the `adbd`
+wire format (a 524-byte `android_pubkey` blob, not X.509), so after the phase-1 reboot
+the station must not prompt again. If it does, check on the station that the file's
+first token base64-decodes to 524 bytes (`android_pubkey_decode` rejects anything else)
+and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
+`Ключ ADB установщика добавлен в adb_keys станции` after a successful phase-1 publish.
+
+## 3. Failure triage
+
+- **No BLE advertisement**: station not in setup mode (repeat the reset), Bluetooth off,
+  or the app lacks the Scan permission. Log line: `No Station Max found in range`.
+  If the station is definitely in range, suspect the `neverForLocation` flag on
+  `BLUETOOTH_SCAN`: some ROMs filter advertisements when it is set. Rebuild without the
+  flag (and re-grant the scan permission) before blaming the station.
+- **BLE write failure mid-frame**: the app deliberately does not retry a chunk whose
+  GATT write callback reported an error — Android can report it after the station has
+  already consumed the write, and a retried chunk corrupts the frame or produces a false
+  status 6/7. Restart the flow; if the station keeps the old BLE session, power-cycle it
+  or repeat the factory-reset setup mode.
+- **Status 1/2/6/7 over BLE**: the station could not parse the frame (1), join the hotspot
+  or reach the network (2/6/7). Check that mobile data works and the hotspot still has
+  internet (hotspot clients must reach the real internet for the backend registration).
+  Status 1 right after `STARTED` means the station rejected the credentials record:
+  the base64 inside `{"plaintext":"…"}` must be the TLV record (wire first byte 2 for
+  WPA, 3 for UNKNOWN+hash — not 1, which the station reads as WEP; see
+  `docs/PIPELINE_RECON.md`), not a protobuf — gates 15 and 20 fixed exactly this. Capture an
+  HCI snoop log before retrying if it persists. In Shizuku mode status 2 after ~40 s is
+  disambiguated by the gate-16 lines: a green `туннель в порядке` plus a station entry in
+  `соседи на точке доступа` means it associated and got DHCP, so status 2 is its own
+  post-join validation; empty neighbours during the whole wait means association or
+  security failed (compare the `ap_ssid`/`ap_band`/`ap_security` readback with the
+  credentials sent). `Туннель Shizuku не проходит проверку` fails before BLE and points at
+  the HEV/DNS path, not the station. Gate 17 refines the verdict: `Shizuku: через туннель
+  от станции 0 пакетов` together with unchanged `AP rx` counters after `status 2` means
+  the station never transmitted — association died at the RF/scan level (or it never
+  tried); a non-zero station packet count means it joined and the failure is in its own
+  connect bookkeeping. The `logcat hostapd/wpa` section gives the decisive line:
+  `AP-STA-CONNECTED`/`EAPOL`/`deauthenticated ... reason=`; `wifiList:` shows whether the
+  station's own scan saw «OpenStation» at all. Gate 18 makes these sections real (the
+  gate-17 printout was empty because of a sysfs read bug and a stdout pipe deadlock) and
+  adds `ip -s link` plus the AP policy fields (`clientControl`, `allow/block` counts) to
+  the AP readback. Gate 18 also retries the whole BLE pass once after a station refusal,
+  and no longer aborts when the connect write lands while the timed-out `wifiList` read
+  still holds the GATT queue: look for `ATT queue freed after N ms` in the log. If the
+  second attempt also ends in status 2, the next diagnosis step is the AP side only:
+  whether `AP rx` counters moved and what hostapd logged during the station's 20 s
+  window. The current build writes that conclusion as one line, `Shizuku: вердикт — …`,
+  computed per pass from the AP rx delta taken at BLE start and the time-bounded hostapd
+  window: `точка не приняла ни одного кадра` (station never saw/probed «OpenStation» —
+  visibility/band, not the password), `кадров … но клиент не подключён` (it probed and
+  association did not finish), `hostapd видел ассоциацию, но клиента уже нет` (joined
+  and was thrown off — look for the deauth reason), or `станция дошла до сети` (the
+  refusal is above association). With `wifiList:` in the same log this separates "the
+  station cannot see the AP" from "the station sees it but does not join".
+- **Gate 19 — credentials shape driven by the station's own scan.** The station accepts
+  two differently shaped records and takes a different code path for each (details in
+  `docs/PIPELINE_RECON.md`): wire type WPA + SSID is used directly (saved with
+  `hidden=true`), while type UNKNOWN + the SSID hash is looked up in the station's own
+  scan list (saved with `hidden=false`, the shape the official app's plaintext fallback
+  sends). Before writing, the app now polls the station's `wifiList` characteristic for up
+  to 30 s (station scan ~30 s, list republished every 3 s):
+  `wifiList: «OpenStation» в сканировании станции есть` → UNKNOWN+hash;
+  `… НЕТ — станция не видит точку (band/channel/мощность)` → WPA+SSID, and an absent
+  SSID is itself the radio-level diagnosis. `secure=false` in the list means the station
+  sees the AP as open — a WPA2 misconfiguration. The first BLE pass runs the shape the
+  visibility chose; each rejection retry flips the forced shape whenever the other
+  path can work (`WPA`→`UNKNOWN` only if the station listed the SSID and did not mark
+  it `secure:false`; otherwise the retry stays on WPA and the log says why), so a
+  single run exercises both viable paths (`Форма учётных данных: …`). Every status line
+  carries
+  elapsed time (`Station status 2 …, +N ms после записи`): a hash-path miss fails in
+  well under a second, a real association attempt burns the station's ~20 s timeout.
+  After the write the app keeps reading `wifiList` in the background and logs
+  `wifiList во время попытки подключения: …` whenever the list changes — the last such
+  line shows whether the station still saw the AP while it was failing.
+  The AP readback now includes `hidden` and `пароль совпадает/ДРУГОЙ`: the service asks
+  Android for the stored SoftAP passphrase and compares it with the requested one. If an
+  OEM image stored a different key, the app adopts the actual passphrase for the BLE
+  credentials and logs `ВНИМАНИЕ: Android сохранил точке другой пароль …` — the secret
+  itself is never printed.
+- **Gate 20 — wire Wi-Fi type corrected (WPA was being sent as WEP).** Re-reading the
+  station's native parser (`0x3954b1c`) against the official app's bytecode showed the
+  wire type byte is `OPEN=0, WEP=1, WPA=2, UNKNOWN=3, NONE=4` — not the protobuf enum.
+  Builds up to gate 19 sent the typed fallback as byte `1`, which the station decodes as
+  **WEP**; its direct path then built a `WifiConfiguration` with key management NONE and
+  WEP keys, which can never associate with the WPA2-PSK SoftAP (BAD_AUTHENTICATION →
+  status 2). This is a concrete root cause for the gates 16–18 refusals whenever the
+  typed path was used. Gate 20 fixes the constants and golden vectors and adds literal
+  wire-byte assertions to the BLE self-test. In the log the fallback line is still
+  `Форма учётных данных: WPA+SSID`, but the record now carries byte 2, so a typed
+  attempt is a real PSK join (direct path, `hidden=true`, station probes actively).
+  The UNKNOWN+hash path was already correct (byte 3) and is unchanged. One more rule
+  in the same change: if the station lists «OpenStation» but with `secure:false`, the
+  hash path would build an OPEN config from that scan entry (it can never join a
+  WPA2 AP), so AUTO now picks WPA+SSID for that case and the log says
+  `станция считает точку открытой — hash-путь дал бы OPEN, выбран WPA+SSID`; the
+  failure verdict now also prints the station's `secure` value next to the SSID.
+  The SoftAP readback also warns when the AP is not WPA2: `security 0` (open — the
+  station would build an OPEN config) and `security 2/3` (WPA3 transition/SAE — the
+  typed record is always plain PSK and can never match a PSK_SAE/SAE scan entry, so
+  only UNKNOWN+hash with a visible SSID can work). Seeing either warning means the
+  hotspot did not come up as requested; retry the run after checking the phone's
+  hotspot settings rather than chasing the station's parser.
+
+- **What a healthy gate-20 run looks like.** In the journal, in order:
+  `wifiList: «OpenStation» в сканировании станции есть` (+ `secure=true`) →
+  `Форма учётных данных: UNKNOWN+hash … SSID виден станции` →
+  `TLV: wire-тип 3 (UNKNOWN), запись N Б, начало 03…` (the journal now prints the
+  actual wire byte and record head — it must say 3 for this shape, 2 for `WPA+SSID`,
+  and `начало 02…`/`03…` must agree; a `1` here means the gate-20 bug is back) →
+  `Station status 100 (STARTED), +N ms после записи` → then either
+  `101 NETWORK_CONNECT_OK` (observed 2026-12-14 15:05 at +6.2 s) or a 5-second
+  window of station DNS/HTTP traffic confirms the join; 102/103/105/107/108 are
+  still unobserved. The phone-side server shows the stage: `Станция: DNS …` /
+  `Станция: POST /register -> 200` / `Станция: GET /check_updates -> 200` and then
+  the OTA download requests → the terminal notification ends the BLE wait
+  (`Provisioning complete: station joined "OpenStation"` on `109 (OK)`, surfaced by
+  the orchestrator as `BLE: станция подтвердила подключение к Wi-Fi`). A typed pass
+  prints `Форма учётных данных: WPA+SSID …` instead, and a `TLV: wire-тип 2 (WPA)`
+  line must accompany it.
+  Two failure signatures remain distinguishable by timing and shape: a **fast**
+  status 2 after an UNKNOWN write means the hash did not match the station's scan
+  (its scan string differs or the list went stale between the read and the write —
+  re-run; the app re-reads the list next pass); a **slow** (~20–35 s) status 2 after
+  a WPA write means the station built a PSK network but could not associate (check
+  `ap_passphrase_match`, hostapd deauth lines, `secure` in the verdict). If both
+  shapes fail the same way with the AP visible, the remaining suspects are above
+  association (band/channel) and the verdict's AP rx delta says which.
+
+- **Gate 23 — status 1 after the station reached the network.** If the journal shows
+  station DNS/HTTP lines and then `Station status 1 (SOMETHING_WENT_WRONG)` — as in
+  the 2026-12-14 13:39, 15:05 and 16:03 runs — Wi-Fi is already working; the failure
+  is the **passport activation**, not `/register` and not the OTA: the 16:03 log has
+  no `/register` request, but it does resolve `oauth.yandex.ru`, open TLS to it at
+  16:03:09 and fail 13.8 s after `101`. The station submits the BLE record's
+  `x_token_code` as the auth code; an empty code times out (15 s) into
+  `AUTH_FAILED` → `PASSPORT_AUTHORIZATION_FAILED` → status 1. Gate 23 hijacks
+  `oauth.yandex.ru`, `login.yandex.ru` and `mobileproxy.passport.yandex.net` (all in
+  the kit certificate) and answers them locally with a synthetic token/account, so
+  no Yandex account is needed. The journal now carries `passport …` lines (host,
+  method, path, `grant_type`, `code_len` — never the code itself): a `passport
+  oauth.yandex.ru POST /token` line followed by status 102/`/register` means the
+  auth step was passed. If the passport lines are absent, the auth stage never
+  reached the network; if they show a TLS error at the server, the station rejected
+  the certificate for that host. The app still aborts immediately
+  (`BLE: станция сообщила ошибку уже после выхода в сеть`) instead of retrying or
+  waiting 90 minutes. After a successful `/register` (always `allvalid` here), read
+  `Станция: check_updates version=… platform=… -> offer|no-update` and the first
+  `GET /yandexstation_2/ota/… -> 206` line: `no-update` means the station already
+  reports 0921; no OTA GET after `offer` means the download did not start. Plain HTTP
+  serves the same routes as HTTPS (the fallback `http://<fallbackIp>/…` OTA request
+  no longer gets a 301).
+- **Gate 24 — root-bridge `scan phase failed; NO writes done`.** The 20:04 run reached
+  ADB on 0921 and staged both binaries, then the exploit ended with
+  `RESULT: init_task not confirmed; abort` / `bridge: scan phase failed; NO writes done`
+  ~20 s after the station's post-OTA boot. Only `reader bring-up failed` and
+  `scan phase failed; NO writes done` are the kit's retriable Mali-reclaim race;
+  `init_task not confirmed` is terminal (gate 34) — the app stops, keeps the per-boot
+  lock and asks for a power-cycle. This is not a staging or ADB problem. Gate 24 first
+  waits for 150 s of station uptime
+  (`Станция загрузилась N с назад — жду M с…`), then retries only those two lines up
+  to 20 times within 600 s (backoff `2 3 5 5 10 10 15 20` s, per-attempt ≤300 s):
+  expect `root-bridge: попытка N/20` and `… не прошла: … — повтор через X с`. Success
+  shows `Root worker готов` and `Runtime root получен`. If the budget ends cleanly the
+  journal shows `root-bridge не прошёл за отведённое время: … В /odm ничего не
+  записано…`; that clears the per-boot lock, so the installer can be started again
+  after a pause without a power-cycle. Any other failure (`pidof root-bridge`
+  non-empty, READY timeout, EOF, uid/caps mismatch) is not retried and still requires
+  a station power-cycle.
+- **Gate 34 — `init_task not confirmed` must not be retried (dead adbd).** The 17:36
+  and 20:38 runs show `scan: read fail at 0x…` → `RESULT: init_task not confirmed;
+  structural fallback (diagnostic only):` at attempts 1–6, then adbd gone
+  (`ECONNREFUSED`; on 0921 adbd is a `disabled` init service and never restarts by
+  itself). The kit's `bootstrap_transient_failure` retries only a capture whose
+  terminal line is exactly `RESULT: reader bring-up failed` or `RESULT: scan phase
+  failed; NO writes done` (or the `bridge:` forms), with no other `RESULT` line.
+  Gate 34 implements exactly that: `init_task not confirmed`, `ESC-SCAN FAILED`,
+  `image base not found`, `own task not located`, `access fault` and `own cred
+  re-check INVALID` are terminal. The journal ends with the raw
+  `root-bridge: RESULT: init_task not confirmed…`; the screen shows
+  `эксплойт не подтвердил структуру ядра (init_task not confirmed)… выключите
+  станцию из розетки…`, and the `max_attempt_<boot>` lock stays set, so the next run
+  must start after a power cycle (НОВЫЕ-МЕТОДЫ.md:208).
+- **Gate 25 — root-bridge escalated but the first command timed out.** The 20:51 run
+  reached `bridge: worker READY - type commands, 'exit' to end` (+7 s) after a
+  successful scan (`init_cred … uid=0`), then our `id; cat /proc/self/status …` got no
+  answer for 30 s and the app reported `root-bridge: обрыв соединения при выполнении`.
+  `esc-bridge` is a builtin command loop (`\cat`, `\ls`, `\dmesg`, `\stat`, `\chmod`,
+  `\chown`, `\write`, `\append`, `\cache-probe`, `\sid`); plain shell lines are denied
+  until `\sid shell`, and that denial is printed to stderr. Gate 25 uses the kit's own
+  mode instead — `root-bridge esc-shell`, which execs `/system/bin/sh` as uid=0 with
+  stdio inherited — and merges stderr into the journal. There is no READY banner in
+  this mode: the first command is the readiness probe. Expect
+  `Root worker готов: uid=0, CapEff=0x3fffffffff, u:r:shell:s0`; if the journal shows
+  `[exec denied under sid=…]` or a 30 s gap before an error, the bridge is back on
+  the wrong mode. A `RESULT: scan phase failed; NO writes done` line is still the only
+  retried failure; anything else stops the install.
+- **Gate 26 — adbd stops on the station mid-install (`ECONNREFUSED`, station alive).**
+  The 00:09 run pushed 56 MB after root/permissive, then the next sync channel was
+  reset and reconnects got `ECONNREFUSED` while the station still served
+  `GET /tv/api/v4/settings -> 200`. On 0921 adbd is a `disabled` init service started
+  only by the USB-config triggers, and `init.usb.rc` stops it on
+  `sys.usb.config=none`; a stopped service never comes back by itself. Gate 26 starts
+  `os_adbd_guard.sh` from the root shell immediately after permissive: a detached
+  `setsid` shell that re-arms only a *stopped* adbd (`service.adb.tcp.port=5555`,
+  `sys.usb.config adb`, `start adbd`) while `$DATA/tmp_guard.pid` exists. If adbd drops
+  again, read `/data/local/openstation/adbd-guard.log` over ADB (`adb shell cat …`):
+  `adbd=stopped — поднимаю заново` lines mean the guard worked and the pushes resumed
+  after a reconnect; an empty log with `ECONNREFUSED` means the guard did not survive
+  (check that the pid file exists). Pushes now retry 9 times with backoff up to 45 s
+  and `connectPushClient` waits 45 s for adbd, so a `Сбой передачи … переподключение
+  ADB (N/8)` line is expected, not fatal. Phase 1 is launched detached and writes
+  `/data/local/openstation/phase1.exit`; after it the station must reboot by itself —
+  if the journal says `Фаза 1 не отчиталась за 20 минут`, read
+  `/data/local/openstation/install-phase1.log` (the app also dumps its tail on a
+  non-zero exit code).
+- **No `/check_updates` request**: DNS not reaching our server. In root mode:
+  `adb shell su -c 'iptables -t nat -S'` on the phone; confirm the DNAT rules and that
+  the station's DNS is the hotspot gateway. In Shizuku mode check the service log
+  (`Сеть Shizuku готова`, `Android не выбрал тестовую сеть`, `Ошибка запуска хотспота`)
+  and that DHCP advertised `198.18.77.2`. The run journal now echoes the traffic itself
+  (gate 18b): `Станция: DNS <имя> (тип N)` for every distinct hijacked query and
+  `Станция: GET /get_sync_info -> 200` (or the 403/404/500 actually served) for every
+  distinct HTTP(S) request. A station that associated but produced no `Станция:` lines
+  never reached our resolver; a DNS line with no matching HTTP line means the station
+  resolved the name but did not connect — then the TLS/clock path is the suspect.
+- **TLS errors on the station** (`WRONG_WIFI_PASSWORD` is not TLS; the updater fails
+  silently): the cert is valid from 2026-10-20. Our server now returns
+  `X-Start-Time` on HTTP `/generate_204` (the station sets its clock through this
+  endpoint), so a plain-HTTP probe before TLS fixes the clock. If TLS still fails, the
+  station probed HTTPS before setting its clock — power-cycle it once and record the
+  failure.
+- **Shizuku mode refuses to start**: Android < 13, non-arm64, Shizuku not running,
+  API permission not granted, VPN on, or an already-running Wi-Fi hotspot — the log
+  states which one. MediaTek phones may need the Shizuku fork with the UserService fix.
+- **Stuck after download**: the station may have failed signature/CRC. Re-verify the
+  local ZIP SHA-256; the served bytes must be the untouched official file.
+- **`unauthorized` forever**: accept the key on the station, or delete the app's ADB key
+  and retry.
+
+## 4. Post-install checklist
+
+- `adb -s <ip>:5555 shell id` → `uid=2000(shell)` (phase1 publishes the app key and the
+  persistent rc block; after root, `su 0 id` → `uid=0`).
+- `getprop ro.build.display.id` → `PPR1.180610.011.5000000921`.
+- `getprop service.adb.tcp.port` → `5555`; survives a power cycle (phase1 rc block).
+- Web console: `http://<ip>:8080/#wizard` opens.
+- OpenStation 2.0.3 present: `pm path com.openstation...` (phase2 log lists it).
+
+## 5. Rollback / recovery
+
+- Before any destructive step, the phone keeps the verified OTA file; re-flashing is
+  possible by repeating the flow after another factory reset.
+- The station's own update server must stay pointed at the phone while ADB is being
+  made permanent; do not restore real DNS (the cloud answer clears `adb_enabled`).
+- If root already ran on the current boot, the installer refuses a second attempt
+  (`max_attempt_<boot_id>`); power-cycle the station instead of retrying.
+
+## 6. Gate 27: what to check after the next run
+
+- `install-phase1.log` on the station: the line `[phase1] Ключ ADB в /data/misc/adb/adb_keys (вхождений: 1)` appears three times (before `stop`, after boot, before `PHASE1_DONE`). A `[WARN]` instead means the key file did not reach `$TMP` — read the app journal for `os_adb_key.txt не доставлен`.
+- `/data/local/openstation/audio_patch.failed`: its presence means a `/vendor` write failed and was skipped; the run must still continue to phase 2, and audio is applied by openstationd's bind-mount. This file is not an install failure.
+- `/data/local/openstation/adbd-guard.log`: `ключ ADB возвращён в adb_keys` must appear before any `adbd=stopped — поднимаю заново`.
+- A phase-1 exit code other than 0 must surface in the app as `Фаза 1 завершилась с ошибкой (код N)` with a log tail, not as a 20-minute wait.
+- The app-side `AK=` readback (count of the key in adb_keys) must be >= 1 on every `publishAdbKey` call; `ro.adb.secure` is printed next to it.
+
+## 7. Gate 32: expectations for the next run
+
+- **Build newer than 0921** (e.g. 5000000939): the station completes TCP but refuses the
+  kit certificate. The app journal must show `Станция: TLS: станция отклонила сертификат
+  (unknown_ca)…` and the run must fail **immediately**, not sit in `Ожидание обновления`
+  for 90 minutes. The alert cannot prove the build, so the message names both cases:
+  a known newer build needs a rollback to 0896 (hold the mic-mute button while applying
+  power, 5–10 s until the yellow ring) or the USB flasher; on 0921/1.56 a reset is not
+  required (a factory reset can itself change the trust store) — check the build and
+  retry.
+- **Phase 1**: `[WARN] setprop persist.adb.tcp.port=5555 отклонён — продолжаю` is an
+  expected line when property_service rejects the shell caller; it must be followed by
+  more phase-1 steps and `PHASE1_DONE`, never by exit 1.
+- **Phase 1 final block**: `setting global adb_enabled=1` is applied; after reboot
+  `settings get global adb_enabled` must print `1`.
+- **Phase 2**: the journal must contain `OK: com.openstation.ime`,
+  `OK: com.openstation.launcher`, and either `панель :8080 слушает` or the 30-second
+  warning; a missing package is `[phase2][ERROR]` and a non-zero phase-2 result.
+- **Persistence path**: the journal must show `Персистентность: /odm (rc_local на 0921
+  не сохраняется)` and `Установка автозапуска холодной загрузки в /odm` — and must
+  **not** show `Внедрение автозапуска openstationd в /vendor/bin/rc_local.sh`. On
+  0921 `/vendor` is dm-verity-protected and that hook does not survive a reboot; the
+  write probe can still succeed from page cache (the 05:38 run took that branch and
+  its `/vendor` audio writes failed in the same run). Gate 32 pins `VENDOR_RC_PERSIST=0`.
+  After phase 1, `/odm/etc/init/openstation.rc`, `/odm/bin/os-boot` and
+  `/odm/bin/permissive` must exist with labels `vendor_configs_file`, `adbd_exec`,
+  `system_file` (`ls -lZ`).
+- **Stale guard flag**: `rc_block.sh` deletes `pause_usb_guard` when sourced at boot,
+  so a phase 1 that died between its `touch` and its own `rm` cannot disable the ADB
+  guard on later boots. After a crashed run and a power cycle,
+  `adbd-guard.log` must show fresh guard work, never a silently paused loop.
+- **Cold-boot ADB**: `/odm/etc/init/openstation.rc` now runs `restart adbd` (not
+  `start`) at `sys.boot_completed=1`, matching the kit's hardware-proven
+  `/odm/etc/init/adbd_tcp.rc`. Right after the phase-1 reboot, `getprop init.svc.adbd`
+  must be `running` and `/proc/net/tcp` must show `:15B3` without waiting for the
+  guard. If `/data/local/openstation/adbd-guard.log` contains
+  `adbd running без TCP-порта — restart adbd`, the rc trigger did not fire — check the
+  file content and its label (`ls -lZ`, must be `u:object_r:vendor_configs_file:s0`).
+- **ADB key**: an AUTH request on a new connection is **not** proof that adbd lost the
+  key — AOSP 9 re-reads `adb_keys` on every verification. For a failure, inspect
+  `ls -lZ /data/misc/adb/adb_keys` and the three `вхождений: N` lines (`N >= 1`).
+- **Persistence**: after a power cycle, `pidof openstationd`, `getprop
+  service.adb.tcp.port` = `5555`, and `http://<ip>:8080/#wizard` must all be alive; the
+  boot chain is `/odm/etc/init/openstation.rc` → `/odm/bin/os-boot` (permissive) →
+  `/data/local/openstation/os_boot.sh` → `rc_block.sh` (mounts, openstationd, guard).

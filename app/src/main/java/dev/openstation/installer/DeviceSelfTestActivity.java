@@ -275,9 +275,13 @@ public final class DeviceSelfTestActivity extends Activity {
                 pushDelays.toString());
 
         String startCmd = InstallerEngine.phase1StartCommand();
-        check("Фаза 1: отвязанный запуск, exit-файл и self-reboot",
+        check("Фаза 1: отвязанный запуск, exit-файл, sync и self-reboot",
                 startCmd.contains("AB_PHASE1_STARTED")
                         && startCmd.contains(InstallerEngine.PHASE1_EXIT)
+                        && startCmd.contains(InstallerEngine.PHASE1_STATE)
+                        && startCmd.contains(InstallerEngine.PHASE1_TMP_EXIT)
+                        && startCmd.contains("sync")
+                        && startCmd.contains("chmod 644 ")
                         && startCmd.contains("reboot")
                         && startCmd.contains("/dev/null")
                         && startCmd.indexOf('\n') < 0,
@@ -396,6 +400,17 @@ public final class DeviceSelfTestActivity extends Activity {
                 p1.contains("\nstop || true\n") && p1.contains("\nstart || true\n")
                         && !p1.contains("\nstop\n") && !p1.contains("\nstart\n"),
                 "bare stop/start in phase1.sh");
+
+        // Run 05:40: phase 1 finished and the station rebooted (post-boot Private DNS
+        // lookup + ADB back on 5555), but the wrapper's exit file was written right
+        // before reboot without sync and vanished, so the app waited 20 minutes and
+        // phase 2 never ran. The script now writes a durable synced marker itself.
+        check("phase1.sh: отметка PHASE1_DONE в phase1.state и sync перед reboot",
+                p1.contains("printf 'PHASE1_DONE=1\\n' > \"$DATA/phase1.state\"")
+                        && p1.contains("chmod 644 \"$DATA/phase1.state\"")
+                        && p1.contains("chmod 644 \"$DATA/install-phase1.log\"")
+                        && p1.contains("sync\nsay \"PHASE1_DONE\""),
+                "phase1.sh must write and sync phase1.state before PHASE1_DONE");
 
         check("phase1.sh: selinux/enforce sync и SIGSTOP/SIGKILL fallback для system_server",
                 p1.contains("echo 0 > /sys/fs/selinux/enforce")

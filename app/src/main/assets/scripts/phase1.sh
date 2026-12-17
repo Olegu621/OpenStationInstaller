@@ -984,5 +984,11 @@ if [ -f "$TMP/firmware_manifest.json" ]; then
 fi
 
 chown -R 0:0 "$DATA" 2>/dev/null || true
-
+chmod 755 "$DATA" 2>/dev/null || true
+chmod 644 "$DATA/install-phase1.log" 2>/dev/null || true
+# Durable success marker: the wrapper's exit file is written just before reboot;
+# on run 05:40 it vanished during the reboot while phase 1 had already succeeded.
+printf 'PHASE1_DONE=1\n' > "$DATA/phase1.state" 2>/dev/null || true
+chmod 644 "$DATA/phase1.state" 2>/dev/null || true
+sync
 say "PHASE1_DONE"

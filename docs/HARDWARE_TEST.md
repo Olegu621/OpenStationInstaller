@@ -411,3 +411,27 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   rev5 confirmed that disabling it on 0921 breaks adbd startup and can bootloop. It must
   stay enabled; `phase1.sh` excludes it from `PKGS_DISABLE` and removes only its brick
   device-admin receiver.
+
+## 9. Gate 44: phase 1 completion must survive the reboot
+
+- **Why**: in run 17.12 05:40 phase 1 finished and the station rebooted (~56 s of
+  station silence 05:24:04–05:25:00, then NTP/connectivity/Private DNS and ADB back at
+  05:25:10), but the wrapper wrote `phase1.exit` right before `reboot` without `sync`;
+  the file vanished, the app waited 15 minutes with `ADB отвечает`, and phase 2 never
+  ran. The station was left with phase 1 applied but no OpenStation Launcher/IME.
+- **Journal after the phase-1 reboot**: the app must print either
+  `Фаза 1 завершена с кодом 0 — станция перезагружается` or
+  `Фаза 1: на станции отметка PHASE1_DONE (exit-файл не сохранился) — станция
+  перезагружается`, then `Станция загрузилась: …` and proceed to
+  `Фаза 2: передача приложений`. It must not sit on `Фаза 1: жду станцию` while ADB
+  answers for minutes.
+- **On-station proof**: `/data/local/openstation/phase1.state` contains `PHASE1_DONE=1`
+  (mode 644) and `/data/local/openstation/phase1.exit` plus
+  `/data/local/tmp/os_phase1.exit` contain the exit code (mode 644). Both are written
+  and synced before the reboot; either one lets the app continue.
+- **Diagnostics**: if ADB answers but neither report nor marker is visible, every 60 s
+  the journal shows `Фаза 1: ADB отвечает, отчёта нет (<N> с из 1200);
+  install-phase1.log: …` with the last phase-1 lines from the station. If the marker or
+  exit 0 is seen but the station has not rebooted after 30 s, the app logs
+  `Фаза 1 завершена, но перезагрузка не началась — отправляю reboot` and sends
+  `reboot` over ADB.

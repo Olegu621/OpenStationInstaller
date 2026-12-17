@@ -53,6 +53,8 @@ final class InstallerEngine {
      * shell.exec would lose its socket and the app would never learn the result.
      */
     static final String PHASE1_EXIT = DATA + "/phase1.exit";
+    static final String PHASE1_STATE = DATA + "/phase1.state";
+    static final String PHASE1_TMP_EXIT = TMP + "/os_phase1.exit";
     /**
      * The kit's adbd-watchdog contract (phase1.sh): while this file exists the
      * guard re-arms a stopped adbd; phase1.sh removes and re-creates it around its
@@ -960,9 +962,12 @@ final class InstallerEngine {
      * run phase1 in a detached subshell, record its exit code, reboot on success.
      */
     static String phase1StartCommand() {
-        return "rm -f " + PHASE1_EXIT + "; "
+        return "rm -f " + PHASE1_EXIT + " " + PHASE1_STATE + " " + PHASE1_TMP_EXIT + "; "
                 + "( /system/bin/sh " + TMP + "/os_phase1.sh </dev/null > "
                 + DATA + "/install-phase1.log 2>&1; rc=$?; echo $rc > " + PHASE1_EXIT + "; "
+                + "cp -f " + PHASE1_EXIT + " " + PHASE1_TMP_EXIT + " 2>/dev/null; "
+                + "chmod 644 " + PHASE1_EXIT + " " + PHASE1_TMP_EXIT + " "
+                + DATA + "/install-phase1.log 2>/dev/null; sync; "
                 + "if [ $rc -eq 0 ]; then reboot 2>/dev/null || setprop sys.powerctl reboot; fi ) "
                 + "</dev/null >/dev/null 2>&1 & echo AB_PHASE1_STARTED";
     }
@@ -979,6 +984,9 @@ final class InstallerEngine {
         boolean reported = false;
         long nextScan = started + TimeUnit.SECONDS.toNanos(30);
         long nextNotice = started + TimeUnit.SECONDS.toNanos(60);
+        long nextDiag = started + TimeUnit.SECONDS.toNanos(45);
+        long doneSince = 0;
+        boolean rebootSent = false;
         while (System.nanoTime() < deadline) {
             if (cancelled.get()) {
                 throw new IOException("Отменено");
@@ -998,6 +1006,12 @@ final class InstallerEngine {
                 connected = true;
                 String bootNow = shellTrim(probeAdb, "cat /proc/sys/kernel/random/boot_id 2>/dev/null");
                 String rc = shellTrim(probeAdb, "cat " + PHASE1_EXIT + " 2>/dev/null");
+                if (rc.isEmpty()) {
+                    // The exit file is written milliseconds before reboot; a second
+                    // copy in /data/local/tmp and sync before reboot (gate 44) keep it
+                    // across the reboot.
+                    rc = shellTrim(probeAdb, "cat " + PHASE1_TMP_EXIT + " 2>/dev/null");
+                }
                 if (!rc.isEmpty() && !"0".equals(rc)) {
                     // The script wrote its exit file, so the station is reachable and
                     // the whole journal can be copied into the app log for the operator.
@@ -1007,16 +1021,55 @@ final class InstallerEngine {
                     phaseFailure = new IOException("Фаза 1 завершилась с ошибкой (код " + rc
                             + "). " + lastLines(tail, 10));
                 }
-                if ("0".equals(rc)) {
+                boolean done = "0".equals(rc);
+                boolean viaMarker = false;
+                if (!done && rc.isEmpty()) {
+                    // Durable success marker written and synced by phase1.sh itself
+                    // before it returns (run 05:40: exit file vanished in the reboot
+                    // while phase 1 had already succeeded and the station rebooted).
+                    String state = shellTrim(probeAdb, "cat " + PHASE1_STATE + " 2>/dev/null");
+                    if (state.contains("PHASE1_DONE=1")) {
+                        done = true;
+                        viaMarker = true;
+                    }
+                }
+                if (done) {
                     if (!reported) {
                         reported = true;
-                        log.log("Фаза 1 завершена с кодом 0 — станция перезагружается");
+                        doneSince = System.nanoTime();
+                        log.log(viaMarker
+                                ? "Фаза 1: на станции отметка PHASE1_DONE (exit-файл не сохранился) — станция перезагружается"
+                                : "Фаза 1 завершена с кодом 0 — станция перезагружается");
                         progress.progress(72, "Перезагрузка станции");
                     }
                     boolean rebooted = !bootNow.isEmpty() && !bootBefore.equals(bootNow);
                     if (rebooted && isBootCompleted(probeAdb)) {
                         return probe(probeAdb, current);
                     }
+                    if (!rebooted && !rebootSent && doneSince > 0
+                            && System.nanoTime() - doneSince >= TimeUnit.SECONDS.toNanos(30)) {
+                        rebootSent = true;
+                        log.log("Фаза 1 завершена, но перезагрузка не началась — отправляю reboot");
+                        try {
+                            probeAdb.shell("reboot", 5);
+                        } catch (IOException e) {
+                            log.log("reboot через ADB не прошёл: " + brief(e));
+                        }
+                    }
+                } else if (System.nanoTime() >= nextDiag) {
+                    // Visibility when ADB answers but no report appears: show the
+                    // station's own last phase-1 lines instead of waiting blind.
+                    nextDiag = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+                    String tail = safeShell(probeAdb,
+                            "tail -n 3 " + DATA + "/install-phase1.log 2>/dev/null");
+                    String flat = sanitize(tail).replace('\n', ' ').replace('\r', ' ').trim();
+                    if (flat.length() > 300) {
+                        flat = flat.substring(flat.length() - 300);
+                    }
+                    long elapsedSec = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started);
+                    log.log("Фаза 1: ADB отвечает, отчёта нет (" + elapsedSec
+                            + " с из 1200); install-phase1.log: "
+                            + (flat.isEmpty() ? "не читается" : flat));
                 }
             } catch (IOException e) {
                 // adbd is down: phase1.sh stops/starts init services and the station

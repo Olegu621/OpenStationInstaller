@@ -10,10 +10,10 @@ Quasar с настоящим сертификатом, BLE-провижинин�
 OpenStation 2.0.3, кит-набора Station Max, AliceBridge 1.0.21 и разбора
 официальных приложений): [SOURCES.md](SOURCES.md).
 
-**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate55.apk`
-(99 495 852 Б, SHA-256 `4927c31f5fc5173604a42a095658911345608f2851e13be760d155d8924f2098`).
-Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–55 на железе ещё не
-запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–20.
+**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate56.apk`
+(99 495 852 Б, SHA-256 `0ca6132f5d55e1b2f40132f49efb33059e1b80aa8bb253b34c68294b85ef3cbb`).
+Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–56 на железе ещё не
+запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–21.
 
 ## Что уже реализовано
 
@@ -975,6 +975,15 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   (`os-boot` `47b440ad…`, `phase1.sh` `1549ae03…`, `phase2.sh` `021e4e6b…`); самотест
   `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
   (`work/gate55-selftest.log`).
+- Gate 56 (2026-12-17, подсчёт перекрывающихся остановок Shizuku):
+  `GLOBAL_STOPPING` теперь снимается только последним завершившимся stop
+  (`ACTIVE_STOPS`, `AtomicInteger`): две ShizukuNetwork-остановки в процессе больше не
+  могут снять глобальный запрет старта раньше времени; ошибка очереди `stop()` снимает
+  счётчик и пишет причину в лог. Проверки: сборка `BUILD SUCCESSFUL in 24s`
+  (`work/gate56-build.log`); APK 99 495 852 Б SHA-256
+  `0ca6132f5d55e1b2f40132f49efb33059e1b80aa8bb253b34c68294b85ef3cbb`
+  (`Desktop\OpenStationInstaller-1.0.0-gate56.apk`); самотест `emulator-5556`:
+  **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate56-selftest.log`).
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -997,9 +1006,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `:8080`; gates 49–52 добавляют проверку SHA-256 всех переданных файлов на станции,
   `AB_PANEL=1` в финальном снимке, process group и teardown boot-скрипта, сборку
   wifiList из чанков и DNS/отмена/Shizuku-хардненинг. Последний железный лог 10:23 — от
-  APK gate 46; gate 47–55 на железе ещё не запускались, поэтому `AB_DAEMON`,
+  APK gate 46; gate 47–56 на железе ещё не запускались, поэтому `AB_DAEMON`,
   `AB_PANEL`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 55 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 56 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

@@ -5,9 +5,9 @@ phase 2 APK/IME/HOME` path (gates 23–46, 2026-12-15..17; runs 06:37, 07:49 and
 on 2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
 SELinux permissive chain is not proven on hardware: all three runs ended with
 `openstationd` absent, so `AB_DAEMON`, `AB_PANEL`, `PHASE2_DONE` and `:8080` LISTEN are
-still unobserved. Gates 47–55 are built and checked by host/emulator tests (the latest
-hardware log 10:23 belongs to the gate-46 APK); the gate-55 hardware run is next
-(sections 12–20). The 05:38 run exposed two earlier
+still unobserved. Gates 47–56 are built and checked by host/emulator tests (the latest
+hardware log 10:23 belongs to the gate-46 APK); the gate-56 hardware run is next
+(sections 12–21). The 05:38 run exposed two earlier
 phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
 (fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
 `rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
@@ -890,3 +890,18 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`; BLE may
   log `wifiList: получен фрагмент списка (...)` and only logs «видит»/«ПРОПАЛ» after the
   array closes.
+
+## 21. Gate 56: reference-counted Shizuku stop guard
+
+- **Why**: a process-wide boolean cleared by any finishing stop let a quick second
+  ShizukuNetwork stop clear `GLOBAL_STOPPING` while an earlier stop was still running,
+  allowing a new start to overlap teardown.
+- **Changes**: `ShizukuNetwork` now increments `ACTIVE_STOPS` when it queues a stop and
+  clears `GLOBAL_STOPPING` only when the last stop finishes; a rejected lifecycle task
+  decrements the counter, completes `stopDone` and logs the reason.
+- **Verification**: Gradle `BUILD SUCCESSFUL in 24s` (`work/gate56-build.log`); APK
+  99 495 852 B SHA-256
+  `0ca6132f5d55e1b2f40132f49efb33059e1b80aa8bb253b34c68294b85ef3cbb`
+  (`Desktop\OpenStationInstaller-1.0.0-gate56.apk`); emulator-5556 selftest **99 PASS /
+  0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate56-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.

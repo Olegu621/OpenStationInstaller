@@ -709,18 +709,23 @@ fi
 if [ -d /system/media ]; then
     mkdir -p "$DATA/system-media"
     if [ ! -f "$DATA/system-media/.seeded" ]; then
-        cp -a /system/media/. "$DATA/system-media/" 2>/dev/null || cp -rf /system/media/. "$DATA/system-media/" 2>/dev/null || true
-        touch "$DATA/system-media/.seeded"
+        if cp -a /system/media/. "$DATA/system-media/" 2>/dev/null || cp -rf /system/media/. "$DATA/system-media/" 2>/dev/null; then
+            touch "$DATA/system-media/.seeded"
+        else
+            say "[WARN] не удалось скопировать /system/media — bind не выполняю"
+        fi
     fi
     chmod 755 "$DATA/system-media" 2>/dev/null || true
     chcon -R u:object_r:system_file:s0 "$DATA/system-media" 2>/dev/null || true
-    if ! grep -q " /system/media " /proc/mounts 2>/dev/null; then
+    if [ -f "$DATA/system-media/.seeded" ] && ! grep -q " /system/media " /proc/mounts 2>/dev/null; then
         mount -o bind "$DATA/system-media" /system/media 2>/dev/null || true
     fi
 fi
 
 say "Отключение сервисов Яндекса"
-rm -f "$DATA/pause_usb_guard" "$DATA/tmp_guard.pid"
+# The app's adbd guard stays alive through pass 1; it is stopped right before
+# `stop` below, when phase 1's own short tmp_guard takes over.
+rm -f "$DATA/pause_usb_guard"
 touch "$DATA/pause_usb_guard"
 
 if [ "$(getprop persist.adb.tcp.port | tr -d '\r\n')" != "5555" ]; then
@@ -836,7 +841,7 @@ if [ -f /data/system/users/0/settings_global.xml ]; then
         cur_id=""
         case "$line_clean" in
             *'<setting '*)
-                cur_id=$(printf '%s' "$line_clean" | sed -n 's/.*id="\([0-9][0-9]*\)".*/\1/p')
+                cur_id=$(printf '%s' "$line_clean" | sed -n 's/^[[:space:]]*<setting id="\([0-9][0-9]*\)".*/\1/p')
                 if [ -n "$cur_id" ] && [ "$cur_id" -gt "$max_id" ] 2>/dev/null; then
                     max_id="$cur_id"
                 fi
@@ -864,7 +869,7 @@ if [ -f /data/system/users/0/settings_global.xml ]; then
         esac
         printf '%s\n' "$line_clean" >> /data/system/users/0/settings_global.xml.openstation_tmp
     done < /data/system/users/0/settings_global.xml
-    [ -s /data/system/users/0/settings_global.xml.openstation_tmp ] || die "отфильтрованный settings_global.xml пуст"
+    [ ! -s /data/system/users/0/settings_global.xml ] || [ -s /data/system/users/0/settings_global.xml.openstation_tmp ] || die "отфильтрованный settings_global.xml пуст"
     mv /data/system/users/0/settings_global.xml.openstation_tmp /data/system/users/0/settings_global.xml
     chmod 600 /data/system/users/0/settings_global.xml 2>/dev/null || true
     chown system:system /data/system/users/0/settings_global.xml 2>/dev/null || true
@@ -897,7 +902,7 @@ tmp_usb_ok() {
 }
 j=0
 while [ $j -lt 90 ] && [ -f /data/local/openstation/tmp_guard.pid ]; do
-    [ "$(getprop persist.sys.usb.config | tr -d '\r\n')" = "adb" ] || setprop persist.adb.tcp.port 5555 2>/dev/null || true
+    [ "$(getprop persist.sys.usb.config | tr -d '\r\n')" = "adb" ] || setprop service.adb.tcp.port 5555 2>/dev/null || true
     [ "$(getprop persist.sys.usb.config | tr -d '\r\n')" = "adb" ] || setprop persist.sys.usb.config adb 2>/dev/null || true
     if ! tmp_usb_ok; then
         sleep 2

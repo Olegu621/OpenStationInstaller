@@ -35,6 +35,7 @@ public final class BleSelfTest {
             testCredentials();
             testPlaintextJson();
             testWifiListMentions();
+            testWifiListAssembly();
             testStatus();
             return "OK";
         } catch (Throwable t) {
@@ -353,6 +354,54 @@ public final class BleSelfTest {
         check(!StationWifiList.mentions(batch, "secure"), "SSID named like the JSON key");
         check(!StationWifiList.mentions("[{\"ssid\":\"OpenSta".getBytes(StandardCharsets.UTF_8),
                 "OpenSta"), "incomplete JSON entry must not match");
+    }
+
+    private static void testWifiListAssembly() {
+        // Mirror the hardware read of 10:23: a 512-byte prefix followed by a 33-byte tail,
+        // with the target SSID in the tail half of the list.
+        StringBuilder sb = new StringBuilder("[{\"secure\":true,\"ssid\":\"");
+        for (int i = 0; i < 470; i++) {
+            sb.append('A');
+        }
+        sb.append("\",\"signal\":-30},{\"secure\":true,\"ssid\":\"OpenStation\",")
+                .append("\"signal\":-22},{\"secure\":true,\"ssid\":\"ASUS_88\",\"signal\":-89}]");
+        byte[] whole = sb.toString().getBytes(StandardCharsets.UTF_8);
+        check(whole.length > 512 && whole.length < 700, "fixture size " + whole.length);
+        byte[] prefix = Arrays.copyOfRange(whole, 0, 512);
+        byte[] tail = Arrays.copyOfRange(whole, 512, whole.length);
+        WifiListAssembler assembler = new WifiListAssembler();
+        check(assembler.append(prefix) == null, "prefix alone must not complete the list");
+        check(assembler.size() == 512, "prefix accumulated " + assembler.size());
+        byte[] assembled = assembler.append(tail);
+        check(assembled != null && Arrays.equals(whole, assembled),
+                "split list did not reassemble byte-for-byte");
+        check(StationWifiList.mentions(assembled, "OpenStation"),
+                "SSID in the tail half was lost after reassembly");
+        check(Boolean.TRUE.equals(StationWifiList.secure(assembled, "OpenStation")),
+                "secure flag in the tail half was lost after reassembly");
+        check(assembler.size() == 0, "buffer must reset after a complete list");
+
+        // A fresh list start replaces a partial buffer (a poll that restarted from byte 0).
+        check(assembler.append(prefix) == null, "partial prefix accepted");
+        byte[] fresh = "[{\"ssid\":\"Fresh\",\"secure\":false}]".getBytes(StandardCharsets.UTF_8);
+        byte[] freshDone = assembler.append(fresh);
+        check(freshDone != null && Arrays.equals(fresh, freshDone),
+                "new list start must reset the partial buffer");
+
+        // A single complete read works immediately; empty/null chunks are ignored.
+        check(assembler.append(null) == null && assembler.append(new byte[0]) == null,
+                "null/empty chunks must not complete");
+        byte[] single = assembler.append(fresh);
+        check(single != null && Arrays.equals(fresh, single), "single complete chunk");
+
+        // An oversized partial payload is dropped rather than accumulated forever.
+        byte[] huge = new byte[WifiListAssembler.CAP_BYTES + 1];
+        Arrays.fill(huge, (byte) 'x');
+        check(assembler.append(huge) == null, "oversized chunk must not complete");
+        check(assembler.size() == 0, "oversized chunk must reset the buffer");
+        byte[] afterHuge = assembler.append(fresh);
+        check(afterHuge != null && Arrays.equals(fresh, afterHuge),
+                "assembler must recover after an oversized chunk");
     }
 
     private static void testStatus() {

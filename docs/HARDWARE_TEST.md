@@ -786,3 +786,32 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   `phase2.sh` 9 734 B `021e4e6b…`); emulator-5556 selftest **99 PASS / 0 FAIL**,
   `SELFTEST RESULT: PASS` (`work/gate51-selftest.log`).
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.
+
+## 17. Gate 52: boot-script group teardown, WifiListAssembler and phase-1 cleanup
+
+- **Status**: no hardware run yet (last log 10:23, gate 46 APK). Current APK:
+  `OpenStationInstaller-1.0.0-gate52.apk`.
+- **Changes**:
+  - `tools/os_boot.c`: on `g_stop` the boot-script group receives SIGTERM and after the
+    script exits any remaining group members (watchdog / `openstationd`) get
+    `kill(-pid, SIGKILL)`, so `stop openstation_boot` tears the whole group down. Rebuilt
+    asset: 697 888 B SHA-256
+    `cc3a124d5f0e5482c680d931f423f058eab913e890274a2f1c9b8a35a19b4331`;
+    `HASH_OS_BOOT` updated.
+  - New pure-Java `ble/WifiListAssembler` (chunk accumulation, restart detection, 64 KB
+    cap) used by `BleProvisioner`; `BleSelfTest` covers the hardware 512+33 split with
+    SSID in the tail, restart, single chunk and oversized chunk. Host harness
+    (`BleHarness`) prints `OK` (`work/gate52-ble.log`).
+  - `phase1.sh`: `/system/media` is marked `.seeded` only after a successful copy and is
+    not bind-mounted when seeding failed; the app's adbd guard stays alive through
+    package pass 1 (pid file removed only right before `stop`); the short guard sets
+    `service.adb.tcp.port` (not `persist.adb.tcp.port`); `settings_global.xml` ids are
+    parsed anchored at the start of the line and an empty original no longer aborts
+    phase 1.
+- **Verification**: NDK clang `-Wall -Wextra -Werror` exit 0; `dash -n` OK; Gradle
+  `BUILD SUCCESSFUL in 28s` (`work/gate52-build.log`); APK 99 147 627 B SHA-256
+  `2d1b92e1ad690536ac20a53d7b30a722a8a45cd4b0365613d1aa9dd3129ea41e`
+  (`Desktop\OpenStationInstaller-1.0.0-gate52.apk`); assets match source (`os-boot`
+  `cc3a124d…`, `phase1.sh` 49 233 B `1549ae03…`, `phase2.sh` `021e4e6b…`); emulator-5556
+  selftest **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate52-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.

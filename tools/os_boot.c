@@ -544,6 +544,7 @@ int main(int argc, char **argv) {
         }
         long long now = now_ms();
         if (g_stop && kill_deadline_ms < 0) {
+            kill(-pid, SIGTERM);
             kill(pid, SIGTERM);
             kill_deadline_ms = now + (long long)KILL_GRACE_S * 1000LL;
         }
@@ -569,6 +570,12 @@ int main(int argc, char **argv) {
         usleep(100000);
     }
     g_child_pid = -1;
+    if (g_stop) {
+        // The script shell may exit on SIGTERM while background members (rc_block.sh's
+        // watchdog, openstationd) are still alive in its group; stop openstation_boot
+        // must not leave them behind.
+        kill(-pid, SIGKILL);
+    }
     if (!reaped) {
         log_printf("[os-boot] boot_script was not reaped\n");
         return 1;

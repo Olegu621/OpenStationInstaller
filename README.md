@@ -901,6 +901,24 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   in 27s` (`work/gate51-build.log`); самотест `emulator-5556`: **99 PASS / 0 FAIL**,
   `SELFTEST RESULT: PASS` (`work/gate51-selftest.log`); assets совпали (`os-boot`
   `030651c1…`, `phase1.sh` `3fe6f7f2…`, `phase2.sh` `021e4e6b…`).
+- Gate 52 (2026-12-17, teardown boot-группы, BLE-сборщик, phase1-чистка): (1) `os_boot.c`
+  при `g_stop` шлёт SIGTERM всей группе boot-скрипта и после его выхода добивает
+  оставшихся членов группы `kill(-pid, SIGKILL)` — `stop openstation_boot` больше не
+  оставляет watchdog/`openstationd`; новый `os-boot` 697 888 Б SHA-256
+  `cc3a124d5f0e5482c680d931f423f058eab913e890274a2f1c9b8a35a19b4331`, `HASH_OS_BOOT`
+  обновлён; (2) сборка wifiList вынесена в чистый `ble/WifiListAssembler` с тестами в
+  `BleSelfTest` (512+33, SSID в хвосте, рестарт списка, лимит 64 КБ) — `BleHarness`
+  вернул `OK`; (3) `phase1.sh`: `system-media` помечается `.seeded` только после
+  успешного копирования и не bind-монтируется при неудаче; сторож приложения adbd живёт
+  до `stop` (pid-файл снимается только перед `stop`, не в начале прохода 1); в
+  tmp_guard исправлен `service.adb.tcp.port` вместо `persist.*`; `settings_global.xml`
+  id парсится якорно от начала строки, пустой оригинал не валит фазу. Проверки: NDK
+  clang exit 0; `dash -n` OK; сборка `BUILD SUCCESSFUL in 28s` (`work/gate52-build.log`);
+  APK 99 147 627 Б SHA-256
+  `2d1b92e1ad690536ac20a53d7b30a722a8a45cd4b0365613d1aa9dd3129ea41e`
+  (`Desktop\OpenStationInstaller-1.0.0-gate52.apk`); самотест `emulator-5556`: **99 PASS
+  / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate52-selftest.log`); `phase1.sh` 49 233 Б
+  `1549ae03…`, `os-boot` `cc3a124d…`.
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -920,9 +938,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   rc-действия (`openstation.rc` / `openstation_adb.rc`), переименовывает сервис в
   `openstation_boot`, добавляет независимую пробу init и `os-boot --check`;
   gate 48 исправляет метку пробы, таймауты os-boot, fail-closed phase 1 и контракт
-  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47–51 на железе ещё
+  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47–52 на железе ещё
   не запускались, поэтому `AB_DAEMON`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 51 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 52 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

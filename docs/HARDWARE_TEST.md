@@ -5,9 +5,9 @@ phase 2 APK/IME/HOME` path (gates 23–46, 2026-12-15..17; runs 06:37, 07:49 and
 on 2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
 SELinux permissive chain is not proven on hardware: all three runs ended with
 `openstationd` absent, so `AB_DAEMON`, `AB_PANEL`, `PHASE2_DONE` and `:8080` LISTEN are
-still unobserved. Gates 47–56 are built and checked by host/emulator tests (the latest
-hardware log 10:23 belongs to the gate-46 APK); the gate-56 hardware run is next
-(sections 12–21). The 05:38 run exposed two earlier
+still unobserved. Gates 47–57 are built and checked by host/emulator tests (the latest
+hardware log 10:23 belongs to the gate-46 APK); the gate-57 hardware run is next
+(sections 12–22). The 05:38 run exposed two earlier
 phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
 (fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
 `rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
@@ -904,4 +904,28 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   `0ca6132f5d55e1b2f40132f49efb33059e1b80aa8bb253b34c68294b85ef3cbb`
   (`Desktop\OpenStationInstaller-1.0.0-gate56.apk`); emulator-5556 selftest **99 PASS /
   0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate56-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.
+
+## 22. Gate 57: atomic Shizuku stop guard and saturating import free-space check
+
+- **Why**: two residual P2 races from an adversarial review of gates 54–56. First,
+  `ShizukuNetwork.stop()` incremented `ACTIVE_STOPS` and set `GLOBAL_STOPPING`, while a
+  finishing stop decremented and cleared the flag; a new stop arriving between a last
+  finisher's decrement and its clear could have its flag cleared by the old stop,
+  allowing `start()` while the new teardown was still running. Second,
+  `OtaRepository.importFrom` added the existing `.part` length to `availableBytes()`;
+  when `StatFs` fails `availableBytes()` returns `Long.MAX_VALUE`, so the addition
+  overflowed negative and a resumable import was refused with «Недостаточно места».
+- **Changes**: both transitions of `ACTIVE_STOPS`/`GLOBAL_STOPPING` are now performed
+  under one static `STOP_LOCK` in `ShizukuNetwork`; the `.part` size addition in
+  `OtaRepository.importFrom` saturates at `Long.MAX_VALUE`.
+- **Verification**: Gradle `BUILD SUCCESSFUL in 25s` (`work/gate57-build.log`); APK
+  99 495 852 B SHA-256
+  `7996bf394bdbebdf2b999d0fcf30f0def9f7b6ea2406c3c71bb6eaa1fb09c524`
+  (`Desktop\OpenStationInstaller-1.0.0-gate57.apk`); assets match sources (`os-boot`
+  `47b440ad…`, `phase1.sh` `1549ae03…`, `phase2.sh` `021e4e6b…`, `rc_block.sh`
+  `828fabe6…`); emulator-5556 selftest **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate57-selftest.log`); `checks/phase2_apps.sh` RC=0, 35 PASS +
+  `Phase2Result: 22 checks passed` (`work/gate57-phase2.log`); `SetupResultText` 7
+  checks passed.
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.

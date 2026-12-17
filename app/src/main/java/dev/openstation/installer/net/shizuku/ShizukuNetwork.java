@@ -178,6 +178,8 @@ public final class ShizukuNetwork {
     private static final AtomicBoolean GLOBAL_STOPPING = new AtomicBoolean(false);
     /** Counts overlapping stops across instances: only the last finisher clears the flag. */
     private static final AtomicInteger ACTIVE_STOPS = new AtomicInteger(0);
+    /** Makes increment/set and decrement/clear atomic across instances. */
+    private static final Object STOP_LOCK = new Object();
 
     // Owned by the single lifecycle thread; socks and packets are also read by the monitor.
     private volatile HotspotSocks socks;
@@ -298,24 +300,30 @@ public final class ShizukuNetwork {
     public void stop() {
         stopRequested = true;
         if (stopQueued.compareAndSet(false, true)) {
-            ACTIVE_STOPS.incrementAndGet();
-            GLOBAL_STOPPING.set(true);
+            synchronized (STOP_LOCK) {
+                ACTIVE_STOPS.incrementAndGet();
+                GLOBAL_STOPPING.set(true);
+            }
             try {
                 lifecycle.execute(() -> {
                     try {
                         stopInternal();
                     } finally {
                         stopDone.countDown();
-                        if (ACTIVE_STOPS.decrementAndGet() == 0) {
-                            GLOBAL_STOPPING.set(false);
+                        synchronized (STOP_LOCK) {
+                            if (ACTIVE_STOPS.decrementAndGet() == 0) {
+                                GLOBAL_STOPPING.set(false);
+                            }
                         }
                         lifecycle.shutdown();
                     }
                 });
             } catch (RuntimeException e) {
                 stopDone.countDown();
-                if (ACTIVE_STOPS.decrementAndGet() == 0) {
-                    GLOBAL_STOPPING.set(false);
+                synchronized (STOP_LOCK) {
+                    if (ACTIVE_STOPS.decrementAndGet() == 0) {
+                        GLOBAL_STOPPING.set(false);
+                    }
                 }
                 postLog("Очередь остановки Shizuku недоступна: " + message(e));
             }

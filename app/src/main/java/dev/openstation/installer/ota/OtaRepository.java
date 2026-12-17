@@ -262,8 +262,14 @@ public final class OtaRepository {
         File part = partFile();
         long available = availableBytes();
         // The import truncates the existing .part first, so its blocks count as free.
+        // Saturate: availableBytes() returns Long.MAX_VALUE on a StatFs failure, and
+        // adding part.length() to it would overflow into a negative "free space".
         if (part.isFile()) {
-            available += part.length();
+            long partLength = part.length();
+            if (partLength > 0L) {
+                available = available > Long.MAX_VALUE - partLength
+                        ? Long.MAX_VALUE : available + partLength;
+            }
         }
         if (available < EXPECTED_SIZE) {
             throw new IOException("Недостаточно места для прошивки: нужно " + EXPECTED_SIZE

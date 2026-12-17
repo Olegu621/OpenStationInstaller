@@ -1,6 +1,6 @@
 # Station Max pipeline — recon ledger
 
-Status: current through gate 56 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
+Status: current through gate 57 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
 
 ## Target outcome
 
@@ -86,7 +86,7 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 | 5. ADB activation | `InstallerEngine` connect/probe (`AdbActivator` role) | Quasar config fields documented; raw ADB client exists |
 | 6. Root | `InstallerEngine` + `RootBridge`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; root/permissive proven on hardware in phase 1 (runs 05:22/06:33/10:14); cold-boot permissive via `/odm` pending |
 | 7. Persistence | `/odm/etc/init/openstation.rc` → `openstation_boot` (`/odm/bin/os-boot`) → `os_boot.sh` / `rc_block.sh` + ADB guard; separate `openstation_adb.rc` restarts adbd, `openstation_probe.rc` is the init probe | Gate 32 moved persistence to `/odm`; gates 46–54 add the early log/shell-domain permissive, split rc actions, init probe, monotonic deadlines, 150 s permissive budget, boot-script process group and teardown, and 0644/fchmod log readability (hardware proof pending a gate-56 run) |
-| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49, 10:23); phase 2 now waits 7 min, requires `:8080` in the final snapshot (`AB_PANEL=1`); gate 49 verifies every pushed file's SHA-256 on the station; gate 55 keeps the one-button continuation/result across rotation; `AB_DAEMON`/`AB_PANEL`/`PHASE2_DONE` proof pending a gate-56 hardware run |
+| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49, 10:23); phase 2 now waits 7 min, requires `:8080` in the final snapshot (`AB_PANEL=1`); gate 49 verifies every pushed file's SHA-256 on the station; gate 55 keeps the one-button continuation/result across rotation; `AB_DAEMON`/`AB_PANEL`/`PHASE2_DONE` proof pending a gate-57 hardware run |
 
 ## BLE provisioning protocol — VERIFIED (2026-12-13)
 

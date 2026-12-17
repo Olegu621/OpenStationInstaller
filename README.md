@@ -10,10 +10,10 @@ Quasar с настоящим сертификатом, BLE-провижинин�
 OpenStation 2.0.3, кит-набора Station Max, AliceBridge 1.0.21 и разбора
 официальных приложений): [SOURCES.md](SOURCES.md).
 
-**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate56.apk`
-(99 495 852 Б, SHA-256 `0ca6132f5d55e1b2f40132f49efb33059e1b80aa8bb253b34c68294b85ef3cbb`).
-Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–56 на железе ещё не
-запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–21.
+**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate57.apk`
+(99 495 852 Б, SHA-256 `7996bf394bdbebdf2b999d0fcf30f0def9f7b6ea2406c3c71bb6eaa1fb09c524`).
+Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–57 на железе ещё не
+запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–22.
 
 ## Что уже реализовано
 
@@ -118,8 +118,8 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
 - Закрыты находки аудитов: BLE (`ssid_hash_code % 32767`, watchdog 330 с, чтение
   wifiList до connect, `x_token_code`, отказ от повтора чанка после ошибки
   callback); OTA (импорт: хэш `.part` до замены; загрузка: `.bak`-защита и проверка
-  после замены; строгие 200/206 с обязательным Content-Length; пречек места
-  с учётом `.part`; отзывчивая отмена); сеть (gateway-scoped DNAT, локальный fallback/TLS-прокси для
+  после замены; строгий 200 с обязательным Content-Length и проверка диапазона 206;
+  пречек места с учётом `.part`; отзывчивая отмена); сеть (gateway-scoped DNAT, локальный fallback/TLS-прокси для
   неизвестных путей Quasar, `X-Start-Time`, подавление апдейта); Shizuku (монитор живости/маршрута, fd PFD,
   неблокирующий stop); оркестратор (поворот во время импорта, ваклок загрузки,
   identity-CAS загрузчика, гейт Android 13).
@@ -803,7 +803,7 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `dash -n` phase1/phase2 — exit 0; APK 99 142 203 Б, SHA-256
   `19c063e908a77d9208247e624ccef3f25a64aa3314997547041795b4368fcbe5`,
   копия — `OpenStationInstaller-1.0.0-gate47.apk` (историческая сборка;
-  текущая — gate 56 ниже).
+  текущая — gate 57 ниже).
 - Gate 48 (2026-12-17, глубокий аудит 16 агентов + исправления перед железом):
   исходники gate 47 на железе ещё не запускались — последний прогон 10:23 был на APK
   gate 46. По итогам аудита и повторных ревью: (1) проба init перенесена в
@@ -984,6 +984,25 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `0ca6132f5d55e1b2f40132f49efb33059e1b80aa8bb253b34c68294b85ef3cbb`
   (`Desktop\OpenStationInstaller-1.0.0-gate56.apk`); самотест `emulator-5556`:
   **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate56-selftest.log`).
+- Gate 57 (2026-12-17, остаточные гонки из третьего ревью gates 54–56):
+  асинхронный reviewer `7883df9f` (лимит 600 с) не успел записать итог, выводы
+  восстановлены из thinking-трейса. Закрыты два подтверждённых P2: (1) `ShizukuNetwork` —
+  инкремент/установка `GLOBAL_STOPPING` и декремент/сброс теперь атомарны под общим
+  `STOP_LOCK` (новый `stop()` больше не может попасть в окно между декрементом
+  последнего старого stop и сбросом флага, после которого старый stop снял бы чужой
+  запрет); (2) `OtaRepository.importFrom` — сложение свободного места с размером
+  существующего `.part` насыщается на `Long.MAX_VALUE`, иначе при отказе `StatFs`
+  (`Long.MAX_VALUE`) сумма переполнялась в отрицательное значение и импорт ложно падал
+  с «Недостаточно места»; формулировка README про 206 приведена к коду (строгий
+  `Content-Length` только у 200). Проверки: сборка `BUILD SUCCESSFUL in 25s`
+  (`work/gate57-build.log`); APK 99 495 852 Б SHA-256
+  `7996bf394bdbebdf2b999d0fcf30f0def9f7b6ea2406c3c71bb6eaa1fb09c524`
+  (`Desktop\OpenStationInstaller-1.0.0-gate57.apk`); ассеты совпали с исходниками
+  (`os-boot` `47b440ad…`, `phase1.sh` `1549ae03…`, `phase2.sh` `021e4e6b…`,
+  `rc_block.sh` `828fabe6…`); самотест `emulator-5556`: **99 PASS / 0 FAIL**,
+  `SELFTEST RESULT: PASS` (`work/gate57-selftest.log`); `checks/phase2_apps.sh` RC=0,
+  35 сценариев PASS + `Phase2Result: 22 checks passed` (`work/gate57-phase2.log`);
+  `SetupResultText` 7 checks passed.
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -1006,9 +1025,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `:8080`; gates 49–52 добавляют проверку SHA-256 всех переданных файлов на станции,
   `AB_PANEL=1` в финальном снимке, process group и teardown boot-скрипта, сборку
   wifiList из чанков и DNS/отмена/Shizuku-хардненинг. Последний железный лог 10:23 — от
-  APK gate 46; gate 47–56 на железе ещё не запускались, поэтому `AB_DAEMON`,
+  APK gate 46; gate 47–57 на железе ещё не запускались, поэтому `AB_DAEMON`,
   `AB_PANEL`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 56 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 57 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

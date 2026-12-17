@@ -39,6 +39,16 @@ static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_child_pid = -1;
 static int g_log_fd = -1;
 
+/* NDK r26's static libc (bionic_elf_tls.cpp) aborts on ARM64 when an
+ * executable's PT_TLS segment is underaligned: the Bionic TCB layout needs
+ * align(2*sizeof(void*), p_align) >= 64, and lld otherwise emits p_align=8
+ * from libc's own TLS. This anchor forces PT_TLS p_align=64 only when the
+ * translation unit is compiled with -fno-emulated-tls (NDK clang otherwise
+ * lowers __thread to __emutls, which leaves the PT_TLS alignment at 8); the
+ * gate-57 hardware run hit the abort at phase-1's os-boot --check. */
+__attribute__((used, unused, aligned(64), tls_model("initial-exec")))
+static __thread unsigned char g_tls_alignment_anchor;
+
 static long long now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {

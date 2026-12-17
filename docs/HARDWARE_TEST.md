@@ -3,11 +3,15 @@
 Status: hardware-tested through the `0921 → ADB → root → payload → phase 1 → reboot →
 phase 2 APK/IME/HOME` path (gates 23–46, 2026-12-15..17; runs 06:37, 07:49 and 10:23
 on 2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
-SELinux permissive chain is not proven on hardware: all three runs ended with
+SELinux permissive chain is not proven on hardware: all runs so far ended with
 `openstationd` absent, so `AB_DAEMON`, `AB_PANEL`, `PHASE2_DONE` and `:8080` LISTEN are
-still unobserved. Gates 47–57 are built and checked by host/emulator tests (the latest
-hardware log 10:23 belongs to the gate-46 APK); the gate-57 hardware run is next
-(sections 12–22). The 05:38 run exposed two earlier
+still unobserved. The 22:13 hardware run (`OpenStation-20261217-221302.txt`, APK gate 57)
+reached root/permissive, installed the `/odm` boot chain and then failed at `os-boot
+--check` because the static `os-boot` had `PT_TLS p_align=8` (ARM64 Bionic requires
+≥64), so phase 1 aborted with code 1 and the OpenStation launcher was never installed.
+Gate 58 rebuilds `os-boot` with a 64-byte TLS anchor and `-fno-emulated-tls`, and the
+APK self-test now rejects `PT_TLS p_align < 64`; the gate-58 hardware run is next
+(sections 12–23). The 05:38 run exposed two earlier
 phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
 (fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
 `rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
@@ -929,3 +933,38 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   `Phase2Result: 22 checks passed` (`work/gate57-phase2.log`); `SetupResultText` 7
   checks passed.
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.
+
+## 23. Gate 58: ARM64 Bionic PT_TLS alignment for static os-boot (hardware log 22:13)
+
+- **Hardware evidence**: `OpenStation-20261217-221302.txt` (run 22:13, 1892 lines) —
+  OTA 0921, ADB, `RESULT: FLIP OK pa=0x291352c old=1 new=0 readback=0 enforce=0`,
+  full payload push and `AB_PHASE1_STARTED` at 22:12:49; phase 1 installed
+  `/odm/bin/os-boot`, `permissive` and the three rc files, then `os-boot --check`
+  failed at 22:12:55:
+  `error: "/odm/bin/os-boot": executable's TLS segment is underaligned: alignment is 8,
+  needs to be at least 64 for ARM64 Bionic` -> `[phase1][ERROR] os-boot --check не
+  выполнился` -> phase 1 exit code 1, no reboot, no phase 2, OpenStation launcher never
+  installed. The `/vendor` write warnings (`hardvol_ti.xml` I/O error) are the known
+  best-effort non-fatal path and did not stop phase 1.
+- **Root cause**: NDK r26 clang lowered `__thread` to emulated TLS by default and the
+  static libc's native TLS segment had `p_align=8`; Android 9's Bionic static startup
+  (`bionic_elf_tls.cpp`) computes `exe_tpoff = align(2*sizeof(void*), p_align)` and
+  aborts when it is below 64 on ARM64 (`MAX_TLS_SLOT` TCB slots).
+- **Changes**: `tools/os_boot.c` adds a 64-byte aligned TLS anchor
+  (`g_tls_alignment_anchor`, `initial-exec`); `tools/build_os_boot.ps1` builds with
+  `-fno-emulated-tls` and fails if `llvm-readelf -l` shows `PT_TLS p_align < 64`;
+  `os-boot` 698 952 B SHA-256
+  `e8a46958020029af13c506399b7ac3e4302beb2c7d1b380b8783e1ebb229580c` (asset and
+  `HASH_OS_BOOT` updated, `PT_TLS p_align=0x40`, no `__emutls` symbols);
+  `DeviceSelfTestActivity` parses the ELF program headers and checks `PT_TLS p_align >=
+  64`.
+- **Verification**: build script prints `PT_TLS p_align=64 (OK)`; Gradle `BUILD
+  SUCCESSFUL in 58s` (`work/gate58-build.log`); APK 99 341 550 B SHA-256
+  `7748942fe104c8e63661c83893c36659c1fb2fd540fac273a293043d32e33363`
+  (`Desktop\OpenStationInstaller-1.0.0-gate58.apk`); emulator-5556 selftest **100 PASS /
+  0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate58-selftest.log`, incl. `boot/os-boot:
+  PT_TLS p_align >= 64`); `checks/phase2_apps.sh` RC=0, 35 PASS + `Phase2Result: 22
+  checks passed` (`work/gate58-phase2.log`); `SetupResultText` 7 checks passed.
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`; the
+  phase-1 journal must now contain `os-boot --check: бинарник запускается` and omit the
+  Bionic TLS abort, followed by reboot and phase 2.

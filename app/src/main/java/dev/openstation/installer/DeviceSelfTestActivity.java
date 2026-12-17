@@ -339,6 +339,9 @@ public final class DeviceSelfTestActivity extends Activity {
                 && (osBoot[18] & 0xff) == 0xb7 && osBoot[19] == 0;
         check("boot/os-boot: ELF64 AArch64 заголовок", elfOk, "len=" + osBoot.length);
         String bootText = new String(osBoot, StandardCharsets.US_ASCII);
+        check("boot/os-boot: PT_TLS p_align >= 64 (Bionic ARM64 TCB)",
+                elf64TlsAlignment(osBoot) >= 64L,
+                "p_align=" + elf64TlsAlignment(osBoot));
         check("boot/os-boot: статическая сборка без libc.so",
                 !bootText.contains("libc.so") && !bootText.contains("linker64"),
                 "dynamic dependency detected");
@@ -668,6 +671,47 @@ public final class DeviceSelfTestActivity extends Activity {
             sb.append(String.format(Locale.US, "%02x", b & 0xff));
         }
         return sb.toString();
+    }
+
+    /** PT_TLS p_align of a little-endian ELF64 executable, or -1 when absent/invalid. */
+    static long elf64TlsAlignment(byte[] elf) {
+        if (elf == null || elf.length < 64
+                || elf[0] != 0x7f || elf[1] != 'E' || elf[2] != 'L' || elf[3] != 'F'
+                || elf[4] != 2 || elf[5] != 1) {
+            return -1L;
+        }
+        long phoff = le64(elf, 32);
+        int phentsize = le16(elf, 54);
+        int phnum = le16(elf, 56);
+        if (phentsize < 56 || phnum <= 0 || phoff < 0) {
+            return -1L;
+        }
+        for (int i = 0; i < phnum; i++) {
+            long off = phoff + (long) i * phentsize;
+            if (off < 0 || off + 56 > elf.length) {
+                return -1L;
+            }
+            if (le32(elf, (int) off) == 7L) {
+                return le64(elf, (int) off + 48);
+            }
+        }
+        return -1L;
+    }
+
+    private static int le16(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
+    }
+
+    private static long le32(byte[] b, int o) {
+        return (le16(b, o) & 0xffffL) | ((long) le16(b, o + 2) << 16);
+    }
+
+    private static long le64(byte[] b, int o) {
+        long v = 0;
+        for (int i = 7; i >= 0; i--) {
+            v = (v << 8) | (b[o + i] & 0xffL);
+        }
+        return v;
     }
 
     // ------------------------------------------------------------------

@@ -10,10 +10,15 @@ Quasar с настоящим сертификатом, BLE-провижинин�
 OpenStation 2.0.3, кит-набора Station Max, AliceBridge 1.0.21 и разбора
 официальных приложений): [SOURCES.md](SOURCES.md).
 
-**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate57.apk`
-(99 495 852 Б, SHA-256 `7996bf394bdbebdf2b999d0fcf30f0def9f7b6ea2406c3c71bb6eaa1fb09c524`).
-Последний железный прогон был на APK gate 46 (лог 10:23); gate 47–57 на железе ещё не
-запускались. Протокол прогона и ожидаемые маркеры — в `docs/HARDWARE_TEST.md` §12–22.
+**Актуальная сборка (17.12.2026):** `Desktop\OpenStationInstaller-1.0.0-gate58.apk`
+(99 341 550 Б, SHA-256 `7748942fe104c8e63661c83893c36659c1fb2fd540fac273a293043d32e33363`).
+Последний железный прогон — 22:13 (лог `OpenStation-20261217-221302.txt`): станция
+прошла OTA 0921, root и permissive, но фаза 1 остановилась на `os-boot --check` —
+Bionic отклонил статический `os-boot` из-за `PT_TLS p_align=8` (нужно ≥64). Поэтому
+лаунчер OpenStation не открылся; это исправлено в gate 58 (пересборка `os-boot` с
+`-fno-emulated-tls` и 64-байтным TLS-якорем, проверка `PT_TLS p_align >= 64` в
+самотесте). Gate 47–58 на железе полностью ещё не подтверждены — нужен прогон APK
+gate 58 на сброшенной станции. Протокол и маркеры — `docs/HARDWARE_TEST.md` §12–23.
 
 ## Что уже реализовано
 
@@ -803,7 +808,7 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `dash -n` phase1/phase2 — exit 0; APK 99 142 203 Б, SHA-256
   `19c063e908a77d9208247e624ccef3f25a64aa3314997547041795b4368fcbe5`,
   копия — `OpenStationInstaller-1.0.0-gate47.apk` (историческая сборка;
-  текущая — gate 57 ниже).
+  текущая — gate 58 ниже).
 - Gate 48 (2026-12-17, глубокий аудит 16 агентов + исправления перед железом):
   исходники gate 47 на железе ещё не запускались — последний прогон 10:23 был на APK
   gate 46. По итогам аудита и повторных ревью: (1) проба init перенесена в
@@ -1003,6 +1008,30 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   `SELFTEST RESULT: PASS` (`work/gate57-selftest.log`); `checks/phase2_apps.sh` RC=0,
   35 сценариев PASS + `Phase2Result: 22 checks passed` (`work/gate57-phase2.log`);
   `SetupResultText` 7 checks passed.
+- Gate 58 (2026-12-17, 22:13 — аппаратный прогон вскрыл несовместимость `os-boot` с Bionic ARM64):
+  лог `OpenStation-20261217-221302.txt` (1892 строки) прошёл импорт/проверку прошивки,
+  hotspot → DNS/Quasar → BLE → OTA 0921 → ADB, эксплойт и `FLIP OK` (22:12:16,
+  `enforce=0`), передачу ~75 МБ и `AB_PHASE1_STARTED` (22:12:49), но фаза 1 упала на
+  `os-boot --check`: `error: "/odm/bin/os-boot": executable's TLS segment is
+  underaligned: alignment is 8, needs to be at least 64 for ARM64 Bionic` -> `Фаза 1
+  завершилась с ошибкой (код 1)`, перезагрузки и фазы 2 не было, поэтому лаунчер
+  OpenStation не открылся. Причина: NDK clang по умолчанию понижал `__thread` до
+  `__emutls`, а у статического `os-boot` `PT_TLS p_align` был `0x8`; Bionic
+  (`bionic_elf_tls.cpp`) требует `align(2*sizeof(void*), p_align) >= 64` на ARM64.
+  Исправлено: в `tools/os_boot.c` добавлен 64-байтный TLS-якорь; сборка теперь
+  обязательна с `-fno-emulated-tls` через новый `tools/build_os_boot.ps1` (сам
+  проверяет `PT_TLS p_align >= 64`); `os-boot` 698 952 Б SHA-256
+  `e8a46958020029af13c506399b7ac3e4302beb2c7d1b380b8783e1ebb229580c`, `HASH_OS_BOOT`
+  обновлён; в `DeviceSelfTestActivity` добавлена проверка `PT_TLS p_align >= 64`.
+  Проверки: сборка `BUILD SUCCESSFUL in 58s` (`work/gate58-build.log`); APK
+  99 341 550 Б SHA-256
+  `7748942fe104c8e63661c83893c36659c1fb2fd540fac273a293043d32e33363`
+  (`Desktop\OpenStationInstaller-1.0.0-gate58.apk`, совпадает); asset `os-boot`
+  698 952 Б `e8a46958…` (`PT_TLS p_align=0x40`, без `__emutls`); самотест
+  `emulator-5556`: **100 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
+  (`work/gate58-selftest.log`); `checks/phase2_apps.sh` RC=0, 35 PASS +
+  `Phase2Result: 22 checks passed` (`work/gate58-phase2.log`); `SetupResultText` 7
+  checks passed.
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -1024,10 +1053,14 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   gate 48 исправляет метку пробы, таймауты os-boot, fail-closed phase 1 и контракт
   `:8080`; gates 49–52 добавляют проверку SHA-256 всех переданных файлов на станции,
   `AB_PANEL=1` в финальном снимке, process group и teardown boot-скрипта, сборку
-  wifiList из чанков и DNS/отмена/Shizuku-хардненинг. Последний железный лог 10:23 — от
-  APK gate 46; gate 47–57 на железе ещё не запускались, поэтому `AB_DAEMON`,
-  `AB_PANEL`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 57 на сброшенной в setup станции. Отдельно:
+  wifiList из чанков и DNS/отмена/Shizuku-хардненинг. Прогон 22:13 (APK gate 57)
+  впервые довёл установку до фазы 1 с установкой `/odm`-компонентов, но упал на
+  `os-boot --check` из-за `PT_TLS p_align=8` (Bionic ARM64 требует ≥64); gate 58
+  пересобирает `os-boot` с `-fno-emulated-tls` и 64-байтным TLS-якорем, добавляет
+  проверку `PT_TLS p_align >= 64` в самотест и скрипт сборки. Из-за падения фазы 1
+  лаунчер OpenStation в прогоне 22:13 не устанавливался/не открывался; до сих пор
+  `AB_DAEMON`, `AB_PANEL`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
+  Нужен прогон APK gate 58 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

@@ -41,6 +41,10 @@ run_case() (
     }
     grep() {
         if [ "${3:-}" = /proc/net/tcp ]; then
+            if [ "$scenario" = panel_gone ]; then
+                if [ -f "$state/panel_seen" ]; then return 1; fi
+                : > "$state/panel_seen"
+            fi
             command grep "$1" "$2" "$state/tcp" "$state/tcp6"
         else
             command grep "$@"
@@ -262,6 +266,7 @@ check vanished 1 'При завершении не найден пакет'
 check daemon_gone 1 'При завершении openstationd'
 check daemon_late 0 PHASE2_DONE
 check daemon_never 1 'openstationd не запущен'
+check panel_gone 1 'При завершении openstationd не слушает'
 check remote_only 1 'не слушает'
 
 # Pass the script's real output across the shell/Java boundary, not a second mock.

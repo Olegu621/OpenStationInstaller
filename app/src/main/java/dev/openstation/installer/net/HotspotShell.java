@@ -52,8 +52,12 @@ public final class HotspotShell {
     private static final long POLL_INTERVAL_MS = 250;
     private static final long STOP_TIMEOUT_MS = 10_000;
     private static final long IFACE_TIMEOUT_MS = 15_000;
-    /** Hard bound for the whole start command so a stuck tethering callback cannot orphan app_process. */
-    private static final long START_WATCHDOG_MS = 45_000;
+    /**
+     * Hard bound for the whole start command so a stuck tethering callback cannot orphan
+     * app_process. Kept below HotspotController.START_TIMEOUT_SECONDS so the helper exits
+     * from inside its own timeout before RootShell gives up on su.
+     */
+    private static final long START_WATCHDOG_MS = 40_000;
 
     private HotspotShell() {
     }

@@ -748,3 +748,41 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   source (`os-boot` 697 824 B `557d7337…`, `phase1.sh` 48 860 B `3fe6f7f2…`,
   `phase2.sh` 9 620 B `b6af9b0f…`).
 - **Expected hardware proof**: unchanged from sections 12–14.
+
+## 16. Gate 51: boot-script process group, panel contract, cancel and BLE chunks
+
+- **Status**: no hardware run yet (last log 10:23, gate 46 APK). Current APK:
+  `OpenStationInstaller-1.0.0-gate51.apk`.
+- **Changes**:
+  - `tools/os_boot.c`: the boot-script child now calls `setpgid(0, 0)` and the parent
+    `setpgid(pid, pid)`, closing the fork/exec race so the timeout/SIGKILL path reaches
+    the script's own process group (matching `run_permissive`). Rebuilt asset:
+    697 888 B SHA-256
+    `030651c1beb444962a8eb7a483eeefbdcf00c908f87464e6c87942ba3ac41066`;
+    `InstallerEngine.HASH_OS_BOOT` updated.
+  - Phase 2 success snapshot now has 7 lines including `AB_PANEL=1`; the final snapshot
+    re-checks `panel_listening` (`При завершении openstationd не слушает порт :8080`).
+    `Phase2Result` rejects a missing or non-1 `AB_PANEL` (`не подтверждена панель :8080`),
+    and `checks/phase2_apps.sh` gained the `panel_gone` scenario.
+  - `MainActivity`: `cancelRequested` closes the race where Stop is pressed before the
+    worker created its `InstallerEngine` (worker now checks cancellation after creating
+    the engine and after discovery).
+  - `ShizukuNetwork`: static `GLOBAL_STOPPING` prevents a new start while a previous stop
+    is still running; TProxy/config teardown touches only resources this instance
+    created (`tproxyStarted`, `configWritten`).
+  - `BleProvisioner`: reassembles split wifiList reads (hardware log 10:23 showed
+    512-byte prefix + 33-byte tail) until the array closes, resetting on a new list start
+    and capping at 64 KB; visibility/secure checks run on the full payload.
+  - `RootShell`: closes process streams and joins drain threads on timeout/interrupt;
+    `HotspotShell` start watchdog is 40 s inside the helper and
+    `HotspotController.START_TIMEOUT_SECONDS` is 50 s.
+- **Verification**: NDK clang `-Wall -Wextra -Werror` exit 0; `dash -n` phase1/phase2 OK;
+  `checks/phase2_apps.sh` RC 0 with **35 PASS** (including `panel_gone`) and
+  `Phase2Result: 22 checks passed` (`work/gate51-phase2.log`); `SetupResultText` 7 checks;
+  Gradle `BUILD SUCCESSFUL in 27s` (`work/gate51-build.log`); APK 99 147 564 B SHA-256
+  `74af23d863cfe45308cd18733b76bdf94439696c7a8de2398e457308cafa90ba`
+  (`Desktop\OpenStationInstaller-1.0.0-gate51.apk`); assets in APK match source
+  (`os-boot` 697 888 B `030651c1…`, `phase1.sh` 48 860 B `3fe6f7f2…`,
+  `phase2.sh` 9 734 B `021e4e6b…`); emulator-5556 selftest **99 PASS / 0 FAIL**,
+  `SELFTEST RESULT: PASS` (`work/gate51-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.

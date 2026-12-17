@@ -878,6 +878,29 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   (`DnsGate50Check`) — `DNS GATE50 CHECKS OK` (FORMERR, truncate TC, UDP FORMERR сервера);
   самотест на `emulator-5556`: **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS`
   (`work/gate50-selftest.log`), включая все DNS-проверки; assets совпали с исходниками.
+- Gate 51 (2026-12-17, холодная загрузка, контракт панели, отмена и BLE-wifiList):
+  (1) `tools/os_boot.c` — дочерний boot-script тоже становится лидером process group
+  (`setpgid(0,0)` + `setpgid(pid,pid)`), чтобы `kill(-pid, …)` при таймауте/SIGKILL
+  убивал всю группу скрипта, а не случайную; новый `os-boot` 697 888 Б SHA-256
+  `030651c1beb444962a8eb7a483eeefbdcf00c908f87464e6c87942ba3ac41066`, `HASH_OS_BOOT`
+  обновлён; (2) контракт фазы 2 теперь включает панель: финальная проверка
+  `panel_listening || fail` и `AB_PANEL=1` в снимке, `Phase2Result` проверяет 7 строк;
+  (3) `MainActivity` — `cancelRequested` закрывает гонку «Отмена до создания engine»,
+  все ручные операции проверяют отмену после создания engine; (4) `ShizukuNetwork` —
+  глобальный флаг `GLOBAL_STOPPING` не даёт новому запуску перекрыть ещё не завершённую
+  остановку, TProxy и конфиг трогаются только если этот экземпляр их создал;
+  (5) `BleProvisioner` собирает wifiList из чанков (512+33 байта в логе 10:23) до
+  закрывающей `]`, поэтому SSID в хвосте или на границе чанков больше не теряется;
+  (6) `RootShell` закрывает потоки и join-ит reader-ы на таймауте/прерывании,
+  `HotspotShell` watchdog 40 с при таймауте `HotspotController` 50 с. Проверки:
+  `dash -n` OK; APK 99 147 564 Б SHA-256
+  `74af23d863cfe45308cd18733b76bdf94439696c7a8de2398e457308cafa90ba`
+  (`Desktop\OpenStationInstaller-1.0.0-gate51.apk`); `checks/phase2_apps.sh` —
+  **35 PASS** включая новый `panel_gone` + `Phase2Result: 22 checks passed`
+  (`work/gate51-phase2.log`); `SetupResultText` — 7 checks; сборка `BUILD SUCCESSFUL
+  in 27s` (`work/gate51-build.log`); самотест `emulator-5556`: **99 PASS / 0 FAIL**,
+  `SELFTEST RESULT: PASS` (`work/gate51-selftest.log`); assets совпали (`os-boot`
+  `030651c1…`, `phase1.sh` `3fe6f7f2…`, `phase2.sh` `021e4e6b…`).
 - На реальном железе (Station Max) полный end-to-end (до работающего `openstationd`)
   ещё не подтверждён — протокол в `docs/HARDWARE_TEST.md`. Прогоны gate 23/24 дошли на
   железе до 0921 + ADB + доставленного эксплойта; gate 25 дошёл до root + permissive и
@@ -897,9 +920,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk` (~99 МБ, бо́льшая ч�
   rc-действия (`openstation.rc` / `openstation_adb.rc`), переименовывает сервис в
   `openstation_boot`, добавляет независимую пробу init и `os-boot --check`;
   gate 48 исправляет метку пробы, таймауты os-boot, fail-closed phase 1 и контракт
-  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47–50 на железе ещё
+  `:8080`. Последний железный лог 10:23 — от APK gate 46; gate 47–51 на железе ещё
   не запускались, поэтому `AB_DAEMON`, `PHASE2_DONE` и `:8080` LISTEN не подтверждены.
-  Нужен прогон APK gate 50 на сброшенной в setup станции. Отдельно:
+  Нужен прогон APK gate 51 на сброшенной в setup станции. Отдельно:
   отчёт 17.12 по станции YNDX-00053 подтвердил, что `com.yandex.tv.services.platform`
   на 0921 нельзя отключать (это ломает adbd/даёт бутлуп); в `phase1.sh` он исключён
   из `PKGS_DISABLE` и это закреплено самотестом.

@@ -19,9 +19,9 @@ final class Phase2Result {
             throw new IOException("Фаза 2 завершилась с ошибкой (код " + exitCode + "). " + detail);
         }
 
-        // The last six lines form one snapshot. Never combine earlier log lines
+        // The last seven lines form one snapshot. Never combine earlier log lines
         // or a partial snapshot with a success marker from another command.
-        int start = lines.length - 6;
+        int start = lines.length - 7;
         if (start < 0 || !lines[lines.length - 1].equals("[phase2] PHASE2_DONE")) {
             throw new IOException("Фаза 2: не получен полный итоговый отчёт.");
         }
@@ -39,6 +39,9 @@ final class Phase2Result {
         }
         if (!lines[start + 4].matches("AB_DAEMON=[1-9][0-9]*( [1-9][0-9]*)*")) {
             throw new IOException("Фаза 2: не подтверждён запуск openstationd.");
+        }
+        if (!lines[start + 5].equals("AB_PANEL=1")) {
+            throw new IOException("Фаза 2: не подтверждена панель :8080.");
         }
     }
 

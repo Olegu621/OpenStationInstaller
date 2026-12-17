@@ -170,6 +170,11 @@ public final class ShizukuNetwork {
     private final AtomicBoolean monitorFailure = new AtomicBoolean();
     private final AtomicBoolean stopQueued = new AtomicBoolean();
     private final CountDownLatch stopDone = new CountDownLatch(1);
+    private volatile boolean tproxyStarted;
+    private volatile boolean configWritten;
+
+    /** Set while any ShizukuNetwork in this process still has a queued or running stop. */
+    private static final AtomicBoolean GLOBAL_STOPPING = new AtomicBoolean(false);
 
     // Owned by the single lifecycle thread; socks and packets are also read by the monitor.
     private volatile HotspotSocks socks;
@@ -230,6 +235,11 @@ public final class ShizukuNetwork {
                 postLog("Сеть Shizuku уже остановлена");
                 return;
             }
+            if (GLOBAL_STOPPING.get()) {
+                postFailed("Предыдущая сеть Shizuku ещё останавливается — повторите установку",
+                        null);
+                return;
+            }
             if (starting || running) {
                 postLog("Сеть Shizuku уже запущена или запускается");
                 return;
@@ -284,12 +294,14 @@ public final class ShizukuNetwork {
      */
     public void stop() {
         stopRequested = true;
+        GLOBAL_STOPPING.set(true);
         if (stopQueued.compareAndSet(false, true)) {
             lifecycle.execute(() -> {
                 try {
                     stopInternal();
                 } finally {
                     stopDone.countDown();
+                    GLOBAL_STOPPING.set(false);
                     lifecycle.shutdown();
                 }
             });
@@ -493,6 +505,7 @@ public final class ShizukuNetwork {
         if (!TProxyService.TProxyStartService(config.getAbsolutePath(), bridge.fd())) {
             throw new IOException("Не удалось запустить HEV TUN");
         }
+        tproxyStarted = true;
         Thread.sleep(150L);
         if (!TProxyService.TProxyIsRunning()) {
             throw new IOException("HEV завершился при запуске");
@@ -648,7 +661,7 @@ public final class ShizukuNetwork {
         lifecycle.execute(this::stopInternal);
     }
 
-    private static void writeTunnelConfig(File file, int socksPort, String user,
+    private void writeTunnelConfig(File file, int socksPort, String user,
                                           String password) throws IOException {
         String yaml = "tunnel:\n"
                 + "  offload:\n"
@@ -669,6 +682,7 @@ public final class ShizukuNetwork {
                 + "  log-level: warn\n";
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(yaml.getBytes(StandardCharsets.UTF_8));
+            configWritten = true;
         }
     }
 
@@ -691,7 +705,10 @@ public final class ShizukuNetwork {
             }
         }
         try {
-            TProxyService.TProxyStopService();
+            if (tproxyStarted) {
+                TProxyService.TProxyStopService();
+                tproxyStarted = false;
+            }
         } catch (Throwable t) {
             log("TProxyStopService: " + message(t));
         }
@@ -715,9 +732,10 @@ public final class ShizukuNetwork {
             }
         }
         File config = new File(context.getCacheDir(), CONFIG_FILE);
-        if (config.exists() && !config.delete()) {
+        if (configWritten && config.exists() && !config.delete()) {
             log("Не удалось удалить " + config.getAbsolutePath());
         }
+        configWritten = false;
         if (bound) {
             bound = false;
             final ServiceConnection current = connection;

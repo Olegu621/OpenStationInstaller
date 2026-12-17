@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private volatile String runOwner;
     private final StringBuilder logBuffer = new StringBuilder();
     private final LogExport logExport = new LogExport();
@@ -91,7 +92,9 @@ public final class MainActivity extends Activity {
         status("Self-test…", Ui.ACCENT);
         io.execute(() -> {
             try {
-                engine().selfTest(ip);
+                InstallerEngine eng = engine();
+                checkCancelled();
+                eng.selfTest(ip);
                 status("Self-test пройден", Ui.ACCENT);
             } catch (Exception e) {
                 statusError("Self-test: " + InstallerEngine.brief(e));
@@ -267,7 +270,9 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 InstallerEngine eng = engine();
+                checkCancelled();
                 InstallerEngine.Station station = eng.discover(ip);
+                checkCancelled();
                 foundStation = station;
                 ipInput.post(() -> ipInput.setText(station.ip));
                 status("Станция найдена: " + station.ip, Ui.ACCENT);
@@ -299,14 +304,16 @@ public final class MainActivity extends Activity {
         status("Проверка станции…", Ui.WARN);
         io.execute(() -> {
             try {
+                InstallerEngine eng = engine();
+                checkCancelled();
                 InstallerEngine.Station station;
                 if (foundStation != null && (ip.isEmpty() || foundStation.ip.equals(ip))) {
                     station = foundStation;
                 } else if (!ip.isEmpty()) {
-                    station = engine().connectAndProbe(ip, 240_000);
+                    station = eng.connectAndProbe(ip, 240_000);
                     foundStation = station;
                 } else {
-                    station = engine().discover("");
+                    station = eng.discover("");
                     foundStation = station;
                 }
                 log("Станция: " + station.describe());
@@ -339,12 +346,13 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 InstallerEngine eng = engine();
+                checkCancelled();
                 InstallerEngine.Station station = foundStation;
                 if (station == null || (!ip.isEmpty() && !station.ip.equals(ip))) {
                     station = eng.discover(ip);
                     foundStation = station;
                 }
-                if (eng.isCancelled()) {
+                if (eng.isCancelled() || cancelRequested.get()) {
                     throw new Exception("Отменено");
                 }
                 final String stationIp = station.ip;
@@ -366,17 +374,27 @@ public final class MainActivity extends Activity {
     }
 
     private void doCancel() {
+        // Set before touching the engine: a worker that has not yet created its engine
+        // would otherwise create a fresh, uncancelled instance after Stop was pressed.
+        cancelRequested.set(true);
         InstallerEngine eng = engine;
         if (eng != null) {
             eng.cancel();
             // A cancelled engine is sticky; the next operation needs a fresh instance.
             engine = null;
-            log("Запрошена отмена…");
+        }
+        log("Запрошена отмена…");
+    }
+
+    private void checkCancelled() throws Exception {
+        if (cancelRequested.get()) {
+            throw new Exception("Отменено");
         }
     }
 
     @Override
     protected void onDestroy() {
+        cancelRequested.set(true);
         InstallerEngine eng = engine;
         if (eng != null) {
             eng.cancel();
@@ -401,6 +419,7 @@ public final class MainActivity extends Activity {
         // token per operation means a late end() from an old worker cannot release the
         // owner of a newer run (onDestroy already released the old token).
         String owner = KeepAliveService.uniqueOwner(KeepAliveService.OWNER_MANUAL);
+        cancelRequested.set(false);
         runOwner = owner;
         KeepAliveService.acquire(getApplicationContext(), owner);
         ui.post(() -> {

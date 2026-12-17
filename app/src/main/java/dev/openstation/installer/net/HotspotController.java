@@ -27,7 +27,7 @@ public final class HotspotController {
     private static final String TETHERED_IFACE_PREFIX = "TETHERED_IFACE=";
     private static final String TETHERING_FAILED = "TETHERING_FAILED";
 
-    private static final int START_TIMEOUT_SECONDS = 45;
+    private static final int START_TIMEOUT_SECONDS = 50;
     private static final int STOP_TIMEOUT_SECONDS = 20;
     private static final int QUERY_TIMEOUT_SECONDS = 15;
 

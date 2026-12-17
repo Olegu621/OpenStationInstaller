@@ -486,6 +486,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (pid == 0) {
+        // Own process group so the timeout/kill path reaches everything the script starts.
+        setpgid(0, 0);
         reset_child_signals();
         restore_stop_signals(&old_mask);
         int devnull = open("/dev/null", O_RDONLY);
@@ -518,6 +520,8 @@ int main(int argc, char **argv) {
         close(log_fd);
     }
     g_child_pid = pid;
+    // Close the fork/exec race so kill(-pid, ...) always names the script's own group.
+    setpgid(pid, pid);
     restore_stop_signals(&old_mask);
     if (g_stop) {
         kill(-pid, SIGTERM);

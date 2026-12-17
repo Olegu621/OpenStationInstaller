@@ -193,6 +193,7 @@ launcher_path=$(package_path com.openstation.launcher) || fail "При заве�
 keyboard_listed && verify_ime || fail "При завершении не выбрана клавиатура OpenStation"
 verify_home || fail "При завершении OpenStation не выбран домашним экраном"
 daemon_running || fail "При завершении openstationd не запущен"
-printf 'AB_IME=%s\nAB_LAUNCHER=%s\nAB_DEFAULT_IME=%s\nAB_HOME=%s\nAB_DAEMON=%s\n' \
+panel_listening || fail "При завершении openstationd не слушает порт :8080"
+printf 'AB_IME=%s\nAB_LAUNCHER=%s\nAB_DEFAULT_IME=%s\nAB_HOME=%s\nAB_DAEMON=%s\nAB_PANEL=1\n' \
     "$ime_path" "$launcher_path" "$current_ime" "$current_home" "$daemon_pids"
 say "PHASE2_DONE"

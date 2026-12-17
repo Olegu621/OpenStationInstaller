@@ -49,6 +49,8 @@ public final class Phase2ResultCheck {
         reject(0, normal.replace("/.OpenStationImeService", "/.Other"), "выбор клавиатуры");
         reject(0, normal.replace("AB_HOME=com.openstation.launcher/", "AB_HOME=other/"), "выбор домашнего экрана");
         reject(0, normal.replace("AB_DAEMON=123 456", "AB_DAEMON=123 0"), "запуск openstationd");
+        reject(0, normal.replace("AB_PANEL=1", "AB_PANEL=0"), "панель :8080");
+        reject(0, normal.replace("AB_PANEL=1\n", ""), "пути обоих APK");
         System.out.println("Phase2Result: " + passed + " checks passed");
     }
 }

@@ -493,6 +493,8 @@ public final class DeviceSelfTestActivity extends Activity {
                         && p2.contains("SYSTEM_ALERT_WINDOW")
                         && p2.contains("REQUEST_INSTALL_PACKAGES")
                         && p2.contains("verify_home")
+                        && p2.contains("AB_PANEL=1")
+                        && p2.contains("panel_listening || fail \"При завершении openstationd не слушает порт :8080\"")
                         && p2.contains("PHASE2_DONE"),
                 "missing permissions or verification in phase2.sh");
 

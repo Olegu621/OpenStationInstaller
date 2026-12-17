@@ -66,6 +66,9 @@ public final class RootShell {
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 }
+                // Closing the pipes unblocks reader threads even when a descendant kept
+                // the write end open after su itself was killed.
+                closeProcessStreams(process);
                 joinQuietly(stdoutReader);
                 joinQuietly(stderrReader);
                 String capturedError = text(stderr);
@@ -82,16 +85,28 @@ public final class RootShell {
             Thread.currentThread().interrupt();
             if (process != null) {
                 process.destroyForcibly();
+                closeProcessStreams(process);
             }
+            joinQuietly(stdoutReader);
+            joinQuietly(stderrReader);
             return new Result(-1, text(stdout), "Interrupted");
         } catch (Exception e) {
             if (process != null) {
                 process.destroyForcibly();
+                closeProcessStreams(process);
             }
+            joinQuietly(stdoutReader);
+            joinQuietly(stderrReader);
             String message = e.getMessage();
             return new Result(-1, text(stdout),
                     e.getClass().getName() + (message == null ? "" : ": " + message));
         }
+    }
+
+    private static void closeProcessStreams(Process process) {
+        closeQuietly(process.getOutputStream());
+        closeQuietly(process.getInputStream());
+        closeQuietly(process.getErrorStream());
     }
 
     /** True when {@code su -c id} succeeds and reports uid 0. */

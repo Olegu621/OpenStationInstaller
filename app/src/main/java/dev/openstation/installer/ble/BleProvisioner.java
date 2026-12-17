@@ -21,6 +21,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.SparseArray;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -91,6 +92,8 @@ public final class BleProvisioner {
      */
     private static final long WIFI_LIST_VISIBILITY_WAIT_MS = 30_000L;
     private static final long WIFI_LIST_POLL_GAP_MS = 2_500L;
+    /** Upper bound for reassembling a split wifiList value across GATT reads. */
+    private static final int WIFI_LIST_BUFFER_CAP_BYTES = 64 * 1024;
     /**
      * Cadence of the post-write wifiList reads. They keep a record of whether the station
      * still saw the AP while it was trying to join, which separates "the AP vanished from
@@ -198,6 +201,8 @@ public final class BleProvisioner {
     private boolean wifiListPollScheduled;
     /** Last raw wifiList payload logged, so repeated polls do not flood the journal. */
     private String lastWifiListText = "";
+    /** Reassembles a wifiList value split across several GATT reads (512 + tail). */
+    private final ByteArrayOutputStream wifiListReadBuffer = new ByteArrayOutputStream();
     /** Whether wifiList is still polled while the station is joining (post-write). */
     private boolean statusWifiPolling;
     /** Last wifiList payload logged during the join attempt, to log changes only. */
@@ -339,6 +344,7 @@ public final class BleProvisioner {
         this.wifiListWaitStartedAt = 0L;
         this.wifiListPollScheduled = false;
         this.lastWifiListText = "";
+        this.wifiListReadBuffer.reset();
         this.statusWifiPolling = false;
         this.lastStatusWifiListText = "";
         this.statusWifiPollFailures = 0;
@@ -1117,6 +1123,7 @@ public final class BleProvisioner {
         stage = Stage.READING_WIFI_LIST;
         wifiListWaitStartedAt = SystemClock.elapsedRealtime();
         wifiListPollScheduled = false;
+        wifiListReadBuffer.reset();
         log("Читаю wifiList станции: видит ли она «" + ssid + "» (до "
                 + (WIFI_LIST_VISIBILITY_WAIT_MS / 1000) + " с)…");
         requestWifiListRead();
@@ -1188,17 +1195,35 @@ public final class BleProvisioner {
         } else if (value == null || value.length == 0) {
             log("wifiList read returned no data");
         } else {
+            // The station's scan list may exceed one ATT read (hardware log: 512-byte
+            // prefix followed by a 33-byte tail). Accumulate chunks until the JSON array
+            // closes, otherwise an SSID in the tail or across the boundary is lost.
+            if (wifiListReadBuffer.size() > 0 && looksLikeWifiListStart(value)) {
+                wifiListReadBuffer.reset();
+            }
+            if (wifiListReadBuffer.size() + value.length > WIFI_LIST_BUFFER_CAP_BYTES) {
+                wifiListReadBuffer.reset();
+            }
+            wifiListReadBuffer.write(value, 0, value.length);
+            byte[] assembled = wifiListReadBuffer.toByteArray();
+            if (!looksLikeCompleteWifiList(assembled)) {
+                log("wifiList read chunk (" + value.length + " bytes; всего "
+                        + assembled.length + ") — список ещё не закрыт, читаю дальше");
+                scheduleNextWifiListPoll(null);
+                return;
+            }
+            wifiListReadBuffer.reset();
             // The station's own scan list: if our AP is absent here, the station cannot see
             // it at all and the join failure is at the radio/scan level, not credentials.
-            String text = printable(value);
+            String text = printable(assembled);
             if (!text.equals(lastWifiListText)) {
                 lastWifiListText = text;
-                log("wifiList read completed (" + value.length + " bytes)");
+                log("wifiList read completed (" + assembled.length + " bytes)");
                 log("wifiList: " + text);
             }
             String wanted = this.ssid;
             if (wanted != null && !wanted.isEmpty()) {
-                visible = StationWifiList.mentions(value, wanted);
+                visible = StationWifiList.mentions(assembled, wanted);
                 Boolean previous = this.ssidVisible;
                 this.ssidVisible = visible;
                 if (previous == null || previous != visible) {
@@ -1208,7 +1233,7 @@ public final class BleProvisioner {
                                     + " станция не видит точку (band/channel/мощность)");
                 }
                 if (visible) {
-                    Boolean secure = StationWifiList.secure(value, wanted);
+                    Boolean secure = StationWifiList.secure(assembled, wanted);
                     this.ssidSecure = secure;
                     if (Boolean.FALSE.equals(secure)) {
                         log("wifiList: станция видит «" + wanted + "» как ОТКРЫТУЮ сеть"
@@ -1226,6 +1251,33 @@ public final class BleProvisioner {
         } else {
             scheduleNextWifiListPoll(null);
         }
+    }
+
+    /** True when a chunk looks like the start of the JSON wifiList array. */
+    private static boolean looksLikeWifiListStart(byte[] chunk) {
+        int limit = Math.min(chunk.length, 24);
+        for (int i = 0; i < limit; i++) {
+            if (chunk[i] == '[') {
+                int j = i + 1;
+                while (j < chunk.length && Character.isWhitespace((char) chunk[j])) {
+                    j++;
+                }
+                return j < chunk.length && chunk[j] == '{';
+            }
+        }
+        return false;
+    }
+
+    /** True when the reassembled payload ends with the closing bracket of the array. */
+    private static boolean looksLikeCompleteWifiList(byte[] payload) {
+        for (int i = payload.length - 1; i >= 0; i--) {
+            byte b = payload[i];
+            if (b == ' ' || b == '\n' || b == '\r' || b == '\t') {
+                continue;
+            }
+            return b == ']';
+        }
+        return false;
     }
 
     /** Stops the visibility polling and sends the connect payload. */

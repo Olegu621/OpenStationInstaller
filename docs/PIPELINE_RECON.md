@@ -1,6 +1,6 @@
 # Station Max pipeline — recon ledger
 
-Status: current through gate 52 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
+Status: current through gate 53 (2026-12-17); this file is the historical evidence ledger — see README.md and docs/HARDWARE_TEST.md for current state.
 
 ## Target outcome
 
@@ -71,7 +71,7 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 `OpenStationInstaller` already contains:
 
 - pure-Java ADB host (`AdbClient`) with CNXN/AUTH, shell v2, sync push; validated by a 5 MB push + SHA-256 self-test against Android 9 adbd;
-- `RootBridge` for `root-bridge esc-bridge`, permissive, and phase1 execution as uid 0;
+- `RootBridge` for `root-bridge esc-shell`, permissive, and phase1 execution as uid 0;
 - `phase1.sh` / `phase2.sh` / `rc_block.sh` ported from `deploy.ps1` for OpenStation 2.0.3;
 - assets: daemon, launcher, IME, models, `ym_app.bin`, exploit binaries; ~107 MB total.
 
@@ -82,11 +82,11 @@ Sources under `alicebridge_re/jadx-out/sources/dev/alicebridge/`:
 | 1. Hotspot | `HotspotController` (TetheringManager + SoftApConfiguration; Shizuku/root path) | AliceBridge `TetheringShell`; Android API feasibility agent |
 | 2. Station joins Wi-Fi | `BleProvisioner` emulating "Дом с Алисой" | Implemented and hardware-validated (runs 06:37/07:49/10:23: 101 NETWORK_CONNECT_OK / 104 / 109); protocol in the BLE section below |
 | 3. DNS + HTTPS | `LocalDnsServer` + `QuasarServer` with cert assets | eQuasar server map agents; DHCP DNS control is the key phone constraint; gate 50 bounds DNS queues/TCP connections, validates upstream answers and adds FORMERR/TC handling |
-| 4. Offer 0921 | `OtaProvider` serving official ZIP | Official URL + hash known; 884 MB cannot be bundled in APK — download/cache or user-supplied file needed |
-| 5. ADB activation | `AdbActivator`: wait for TCP 5555, probe uid | Quasar config fields documented; raw ADB client exists |
-| 6. Root | `RootInstaller`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; root/permissive proven on hardware in phase 1 (runs 05:22/06:33/10:14); cold-boot permissive via `/odm` pending |
-| 7. Persistence | `/odm/etc/init/openstation.rc` → `openstation_boot` (`/odm/bin/os-boot`) → `os_boot.sh` / `rc_block.sh` + ADB guard; separate `openstation_adb.rc` restarts adbd, `openstation_probe.rc` is the init probe | Gate 32 moved persistence to `/odm`; gates 46–48 add the early log/shell-domain permissive, split rc actions, init probe, monotonic deadlines and 150 s permissive budget (hardware proof pending a gate-48 run) |
-| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49, 10:23); phase 2 now waits 7 min and requires `:8080`; gate 49 verifies every pushed file's SHA-256 on the station; `AB_DAEMON`/`PHASE2_DONE` proof pending a gate-49 hardware run |
+| 4. Offer 0921 | `OtaRepository` / `OtaDownloader` serving official ZIP | Official URL + hash known; 884 MB cannot be bundled in APK — download/cache or user-supplied file needed |
+| 5. ADB activation | `InstallerEngine` connect/probe (`AdbActivator` role) | Quasar config fields documented; raw ADB client exists |
+| 6. Root | `InstallerEngine` + `RootBridge`: push root-bridge/permissive, open bridge, run phase1 | Protocol verified in source; root/permissive proven on hardware in phase 1 (runs 05:22/06:33/10:14); cold-boot permissive via `/odm` pending |
+| 7. Persistence | `/odm/etc/init/openstation.rc` → `openstation_boot` (`/odm/bin/os-boot`) → `os_boot.sh` / `rc_block.sh` + ADB guard; separate `openstation_adb.rc` restarts adbd, `openstation_probe.rc` is the init probe | Gate 32 moved persistence to `/odm`; gates 46–52 add the early log/shell-domain permissive, split rc actions, init probe, monotonic deadlines, 150 s permissive budget, boot-script process group and teardown (hardware proof pending a gate-52 run) |
+| 8. OpenStation | `InstallerEngine.install` phase1/phase2 | Phase 2 APKs/IME/HOME installed and launcher opened on hardware (runs 06:37, 07:49, 10:23); phase 2 now waits 7 min, requires `:8080` in the final snapshot (`AB_PANEL=1`); gate 49 verifies every pushed file's SHA-256 on the station; `AB_DAEMON`/`AB_PANEL`/`PHASE2_DONE` proof pending a gate-52 hardware run |
 
 ## BLE provisioning protocol — VERIFIED (2026-12-13)
 

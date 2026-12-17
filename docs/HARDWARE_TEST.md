@@ -4,10 +4,10 @@ Status: hardware-tested through the `0921 → ADB → root → payload → phase
 phase 2 APK/IME/HOME` path (gates 23–46, 2026-12-15..17; runs 06:37, 07:49 and 10:23
 on 2026-12-17 installed OpenStationIME/Launcher and opened the launcher). The cold-boot
 SELinux permissive chain is not proven on hardware: all three runs ended with
-`openstationd` absent, so `AB_DAEMON`, `PHASE2_DONE` and `:8080` LISTEN are still
-unobserved. Gates 47–48 are built and checked by host/emulator tests (the latest
-hardware log 10:23 belongs to the gate-46 APK); the gate-48 hardware run is next
-(sections 12–13). The 05:38 run exposed two earlier
+`openstationd` absent, so `AB_DAEMON`, `AB_PANEL`, `PHASE2_DONE` and `:8080` LISTEN are
+still unobserved. Gates 47–52 are built and checked by host/emulator tests (the latest
+hardware log 10:23 belongs to the gate-46 APK); the gate-52 hardware run is next
+(sections 12–17). The 05:38 run exposed two earlier
 phase-1 blockers: a bare `setprop persist.adb.tcp.port` rejected for the shell caller
 (fixed by gates 28–29) and a false-positive `/vendor` write probe that selected the
 `rc_local.sh` boot hook, which does not survive a reboot on 0921 (fixed by gate 32 —
@@ -814,4 +814,18 @@ and has mode 640 / SELinux label `u:object_r:adb_keys_file:s0`; the app logs
   (`Desktop\OpenStationInstaller-1.0.0-gate52.apk`); assets match source (`os-boot`
   `cc3a124d…`, `phase1.sh` 49 233 B `1549ae03…`, `phase2.sh` `021e4e6b…`); emulator-5556
   selftest **99 PASS / 0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate52-selftest.log`).
+- **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.
+
+## 18. Gate 53: Shizuku stop guard and documentation sync
+
+- **Changes**: `ShizukuNetwork.stop()` now sets `GLOBAL_STOPPING` only when it actually
+  queues the stop (`stopQueued` CAS); a second `stop()` after the stop completed can no
+  longer leave the global flag set and block future Shizuku runs in the same process.
+- **Documentation**: README, SOURCES, HARDWARE_TEST and PIPELINE_RECON now name the
+  current APK (gate 53), the last hardware run (10:23, gate 46) and `AB_PANEL=1`.
+- **Verification**: Gradle `BUILD SUCCESSFUL in 24s` (`work/gate53-build.log`); APK
+  99 195 079 B SHA-256
+  `49a44de83d16d4816ac560d49b7dd9060cc89798f5976e1116a0f75a58e3dcc5`
+  (`Desktop\OpenStationInstaller-1.0.0-gate53.apk`); emulator-5556 selftest **99 PASS /
+  0 FAIL**, `SELFTEST RESULT: PASS` (`work/gate53-selftest.log`).
 - **Expected hardware proof**: unchanged from sections 12–14 plus `AB_PANEL=1`.

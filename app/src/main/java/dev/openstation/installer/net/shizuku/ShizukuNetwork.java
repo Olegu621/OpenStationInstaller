@@ -294,8 +294,8 @@ public final class ShizukuNetwork {
      */
     public void stop() {
         stopRequested = true;
-        GLOBAL_STOPPING.set(true);
         if (stopQueued.compareAndSet(false, true)) {
+            GLOBAL_STOPPING.set(true);
             lifecycle.execute(() -> {
                 try {
                     stopInternal();
